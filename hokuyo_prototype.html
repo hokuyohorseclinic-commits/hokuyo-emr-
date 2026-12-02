@@ -2180,7 +2180,7 @@ function buildFmExport(p) {
     var h = hm[c.horseId];
     var fid = c.farmId || (h && h.farmId) || "";
     var hid = h ? (h.fmId || (Number(h.id) < 1000000 ? h.id : "")) : (Number(c.horseId) < 1000000 ? c.horseId : "");
-    if (!hid) w.horse[(h && h.name) || ("ID" + c.horseId)] = 1;
+    if (!hid && c.horseId) w.horse[(h && h.name) || ("ID" + c.horseId)] = 1;   // 薬事は馬なし（牧場あて）もある
     if (!fid) w.noFarm++;
     return { "カルテ状態": state, "診療日": fmDate(date), "馬ID": hid, "管理者id": fid, "馬名入力用": (h && h.name) || "",
       "参考_牧場名": (fm[fid] && fm[fid].name) || "", "参考_担当": c.vet || "", "参考_アプリカルテID": c.id };
