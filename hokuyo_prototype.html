@@ -14247,9 +14247,9 @@ function App() {
   // ・以前 FM 取込したカルテ（source==="FM"）は全て入れ替え（再取込しても重複しない）
   // ・置換で消える繁殖カルテに dateTo より後の経過記録があれば、新しい FM カルテ（同じ馬・同じシーズン）へ引き継ぐ
   // ・ID は 900000000 + FMカルテno（既存IDと衝突しない範囲）
-  // ・FM_IMPORT_LIMIT（2026-10-31）より後の日付は取込対象外：2026-11 以降はアプリ直接入力に切り替えたため、
+  // ・FM_IMPORT_LIMIT（2026-11-30）より後の日付は取込対象外：11月分はFileMakerが正（2026-12-02 院長指示で上書き）、12月以降のアプリ入力分を保護するため、
   //   JSON 側の 11月以降のカルテ・経過記録は読み飛ばし、既存の 11月以降のカルテは置換・削除しない
-  const FM_IMPORT_LIMIT = "2026-10-31";
+  const FM_IMPORT_LIMIT = "2026-11-30";
   const importFmData = () => {
     const input = document.createElement("input");
     input.type = "file";
@@ -14341,7 +14341,7 @@ function App() {
           const cnt = (arr) => ["一般", "繁殖", "薬事"].map(t => t + " " + arr.filter(c => c.type === t).length).join(" / ");
           const msg = "FileMaker カルテを取り込みます。\n\n" +
             "期間: " + from + " 〜 " + to + (toRaw > to ? "（ファイルの " + toRaw + " までを " + FM_IMPORT_LIMIT + " で打ち切り）" : "") + "\n" +
-            ((skippedAfterLimit || skippedFindings) ? "※ " + FM_IMPORT_LIMIT + " より後のFMカルテ " + skippedAfterLimit + " 件・繁殖経過 " + skippedFindings + " 行は読み飛ばします（11月以降はアプリ入力分を保護）\n" : "") +
+            ((skippedAfterLimit || skippedFindings) ? "※ " + FM_IMPORT_LIMIT + " より後のFMカルテ " + skippedAfterLimit + " 件・繁殖経過 " + skippedFindings + " 行は読み飛ばします（12月以降はアプリ入力分を保護）\n" : "") +
             "追加/更新: " + newCases.length + "件（" + cnt(newCases) + "）\n" +
             "置換で削除（期間内）: " + removed.length + "件（" + cnt(removed) + "）\n" +
             "繁殖: 既存カルテ更新 " + (replacedB + mergedB) + "頭（期間外の経過記録 " + carried + " 行は引き継ぎ）\n" +
