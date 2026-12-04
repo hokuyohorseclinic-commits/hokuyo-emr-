@@ -72,6 +72,7 @@ html.ui-zoomed table{width:auto;min-width:100%}
 html.ui-zoomed table th,html.ui-zoomed table td{white-space:nowrap}
 /* 2026-11-22 院長指示: iPad（縦・横）でレイアウトが崩れないように。パソコンの画面は変えない */
 .sb-toggle,.sb-backdrop{display:none}
+body:not(:has(.app-sidebar)) .sb-toggle{display:none!important}
 .gk-form{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important}
 .gk-head{flex-wrap:wrap;gap:10px}.gk-head>div:last-child{flex-wrap:wrap}
 @media(max-width:1400px){.gk-outer{grid-template-columns:minmax(0,1fr)!important}.gk-side{position:static!important;max-height:none!important}}
@@ -3152,6 +3153,83 @@ function listHorseName(name, onOpen) {
 //     手入力の申し送り（宛先・期日・馬）も同じカードに。毎日診ない継続もあるので「間隔」ではなく「次回予定日」で超過を判定 ═══
 function hoDays(a, b) { if (!a || !b) return null; return Math.round((new Date(b + "T00:00:00") - new Date(a + "T00:00:00")) / 86400000); }
 function hoMD(s) { return s ? Number(s.slice(5, 7)) + "/" + Number(s.slice(8, 10)) : ""; }
+// ═══ 2026-12-04 院長指示: ToDo をチャット・携帯の診療メモ・Googleカレンダーからも足せるように ═══
+// ・チャット（Claude）からは window.__emr.addTodo({ text, to, due, horse, cal }) で登録
+// ・期日付きのToDoは「📅 カレンダーにも」で Googleカレンダー（予定カードと同じ連携先・1つ目のカレンダー）に終日予定として入れる
+function calApiCall(cfg, body) {
+  if (!cfg || !cfg.url || !cfg.token) return Promise.reject(new Error("カレンダー未設定"));
+  return fetch(cfg.url, { method: "POST", body: JSON.stringify(Object.assign({ k: cfg.token }, body)) })
+    .then(function (r) { return r.json(); })
+    .then(function (q) { if (!q.ok) throw new Error(q.error || "失敗"); return q; });
+}
+function newTodo(o, me, horses) {
+  o = o || {};
+  var nm = String(o.horse || "").split("（")[0].trim();
+  var h = o.horseId ? (horses || []).find(function (x) { return String(x.id) === String(o.horseId); }) : (nm ? (horses || []).find(function (x) { return x.name === nm; }) : null);
+  return { id: Date.now() + "-" + Math.floor(Math.random() * 1000), text: String(o.text || "").trim(), done: false, createdAt: new Date().toISOString(),
+    by: o.by || me || "", to: o.to || "全員", due: o.due || "", horseId: h ? h.id : null, horse: h ? h.name : nm, src: o.src || "" };
+}
+function todoCalTitle(t) { return "☑ " + (t.horse ? t.horse + " " : "") + t.text + (t.to && t.to !== "全員" ? "（→" + t.to + "）" : ""); }
+// カレンダーに入れて、結果をToDoに書き戻す（setTodos は関数で更新）
+function todoSendToCal(cfg, t, setTodos) {
+  if (!t || !t.due) return Promise.resolve(false);
+  return calApiCall(cfg, { action: "add", cal: 0, title: todoCalTitle(t), date: t.due, allDay: true, start: "", end: "" })
+    .then(function (q) {
+      var cid = q.id || q.eventId || (q.event && q.event.id) || "";
+      setTodos(function (p) { return (p || []).map(function (x) { return x.id === t.id ? Object.assign({}, x, { calAdded: true, calId: cid }) : x; }); });
+      return true;
+    })
+    .catch(function (e) { alert("ToDoは登録しましたが、Googleカレンダーには入れられませんでした（" + e.message + "）"); return false; });
+}
+function todoDelFromCal(cfg, t) { if (t && t.calId) calApiCall(cfg, { action: "del", cal: 0, id: t.calId }).catch(function () {}); }
+function todoAddDays(today, n) { var d = new Date(today + "T00:00:00"); d.setDate(d.getDate() + n); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+// 携帯の診療メモ画面（#memo）用のToDo欄
+function MemoTodoQuick(props) {
+  var E = React.createElement;
+  var todos = Array.isArray(props.todos) ? props.todos : [];
+  var me = props.currentVet || "佐藤";
+  var today = todayJST();
+  var a = React.useState(""), text = a[0], setText = a[1];
+  var b = React.useState("全員"), to = b[0], setTo = b[1];
+  var c = React.useState(""), due = c[0], setDue = c[1];
+  var d = React.useState(true), cal = d[0], setCal = d[1];
+  var f = React.useState(false), mine = f[0], setMine = f[1];
+  var add = function () {
+    var v = text.trim(); if (!v) return;
+    var t = newTodo({ text: v, to: to, due: due, src: "携帯" }, me, props.horses);
+    props.onUpdate(function (p) { return (p || []).concat([t]); });
+    if (cal && due) todoSendToCal(props.calCfg, t, props.onUpdate);
+    setText(""); setDue("");
+  };
+  var open = todos.filter(function (t) { return !t.done && (!mine || !t.to || t.to === "全員" || t.to === me); })
+    .sort(function (x, y) { return (x.due || "9999").localeCompare(y.due || "9999"); });
+  var pill = function (on, label, onClick, key) { return E("button", { key: key || label, onClick: onClick, style: { fontSize: 13, padding: "6px 12px", borderRadius: 8, border: "1px solid #d1d5db", background: on ? "#1B4F8A" : "#fff", color: on ? "#fff" : "#374151" } }, label); };
+  return E("div", { className: "card", style: { padding: 12, marginTop: 12 } },
+    E("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 8 } },
+      E("div", { style: { fontWeight: 700, fontSize: 15, color: "#1B4F8A" } }, "✅ ToDo"),
+      E("label", { style: { marginLeft: "auto", fontSize: 12 } }, E("input", { type: "checkbox", checked: mine, onChange: function (e) { setMine(e.target.checked); }, style: { marginRight: 4 } }), me + "先生の分だけ")),
+    E("textarea", { value: text, rows: 2, placeholder: "やること（例：明日 岡田スタッド ○○ 抜糸）", onChange: function (e) { setText(e.target.value); }, style: { width: "100%", fontSize: 16, padding: 8, borderRadius: 8, border: "1px solid #d1d5db", boxSizing: "border-box" } }),
+    E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", margin: "6px 0" } },
+      E("span", { style: { fontSize: 12, color: "#6b7280" } }, "宛先"),
+      ["全員", "佐藤", "關"].map(function (v) { return pill(to === v, v, function () { setTo(v); }); })),
+    E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 6 } },
+      E("span", { style: { fontSize: 12, color: "#6b7280" } }, "期日"),
+      pill(due === today, "今日", function () { setDue(due === today ? "" : today); }, "d0"),
+      pill(due === todoAddDays(today, 1), "明日", function () { var t1 = todoAddDays(today, 1); setDue(due === t1 ? "" : t1); }, "d1"),
+      E("input", { type: "date", value: due, onChange: function (e) { setDue(e.target.value); }, style: { fontSize: 14, padding: "4px 6px", border: "1px solid #d1d5db", borderRadius: 6 } }),
+      due ? E("label", { style: { fontSize: 13 } }, E("input", { type: "checkbox", checked: cal, onChange: function (e) { setCal(e.target.checked); }, style: { marginRight: 4 } }), "📅 カレンダーにも") : null),
+    E("button", { className: "btn btn-primary", onClick: add, style: { width: "100%", padding: "10px", fontSize: 15 } }, "ToDoに追加"),
+    E("div", { style: { marginTop: 8 } }, open.length === 0 ? E("div", { style: { fontSize: 12, color: "#9ca3af" } }, "やることはありません") :
+      open.map(function (t) {
+        var over = t.due && t.due < today;
+        return E("label", { key: t.id, style: { display: "flex", gap: 8, alignItems: "flex-start", padding: "8px 2px", borderBottom: "1px solid #f3f4f6", fontSize: 14 } },
+          E("input", { type: "checkbox", checked: false, onChange: function () { props.onUpdate(function (p) { return (p || []).map(function (x) { return x.id === t.id ? Object.assign({}, x, { done: true, doneAt: new Date().toISOString() }) : x; }); }); }, style: { width: 20, height: 20, flexShrink: 0, marginTop: 1 } }),
+          E("span", { style: { flex: 1 } },
+            t.due ? E("span", { style: { fontSize: 11, fontWeight: 700, color: over ? "#b91c1c" : "#374151", marginRight: 6 } }, (t.due === today ? "今日" : hoMD(t.due)) + (over ? " 超過" : "")) : null,
+            t.to && t.to !== "全員" ? E("span", { style: { fontSize: 11, color: "#15803d", marginRight: 6 } }, "→" + t.to) : null,
+            t.horse ? E("b", { style: { marginRight: 4 } }, t.horse) : null, t.text, t.calAdded ? " 📅" : ""));
+      })));
+}
 function HandoverTodoCard(props) {
   var E = React.createElement;
   var todos = Array.isArray(props.todos) ? props.todos : [];
@@ -3165,6 +3243,7 @@ function HandoverTodoCard(props) {
   var th = React.useState(""), hq = th[0], setHq = th[1];
   var sd = React.useState(false), showDone = sd[0], setShowDone = sd[1];
   var mf = React.useState(false), mineOnly = mf[0], setMineOnly = mf[1];
+  var tc = React.useState(true), toCal = tc[0], setToCal = tc[1];   // 2026-12-04 期日付きはカレンダーにも
   var hById = {}; horses.forEach(function (h) { hById[h.id] = h; });
   var fName = function (id) { var f = farms.find(function (x) { return x.id === Number(id); }); return f ? f.name : ""; };
   var lastOf = function (c) { return (c.visits || []).reduce(function (mx, v) { return (v.date || "") > mx ? v.date : mx; }, c.openDate || ""); };
@@ -3181,12 +3260,13 @@ function HandoverTodoCard(props) {
     });
   var add = function () {
     var v = text.trim(); if (!v) return;
-    var nm = hq.split("（")[0].trim(); var h = nm ? horses.find(function (x) { return x.name === nm; }) : null;
-    upd(todos.concat([{ id: Date.now() + "-" + Math.floor(Math.random() * 1000), text: v, done: false, createdAt: new Date().toISOString(), by: me, to: to, due: due, horseId: h ? h.id : null, horse: h ? h.name : (nm || "") }]));
+    var t = newTodo({ text: v, to: to, due: due, horse: hq }, me, horses);
+    upd(todos.concat([t]));
+    if (toCal && due && props.onUpdate) todoSendToCal(props.calCfg, t, props.onUpdate);
     setText(""); setDue(""); setHq("");
   };
   var toggle = function (id) { upd(todos.map(function (t) { return t.id === id ? Object.assign({}, t, { done: !t.done, doneAt: !t.done ? new Date().toISOString() : "" }) : t; })); };
-  var del = function (id) { upd(todos.filter(function (t) { return t.id !== id; })); };
+  var del = function (id) { var t0 = todos.find(function (t) { return t.id === id; }); if (t0 && t0.calId) todoDelFromCal(props.calCfg, t0); upd(todos.filter(function (t) { return t.id !== id; })); };
   var visible = todos.filter(function (t) { return !mineOnly || !t.to || t.to === "全員" || t.to === me; });
   var open = visible.filter(function (t) { return !t.done; }).sort(function (a, b) { return (a.due || "9999").localeCompare(b.due || "9999") || (a.createdAt || "").localeCompare(b.createdAt || ""); });
   var done = visible.filter(function (t) { return t.done; }).sort(function (a, b) { return (b.doneAt || "").localeCompare(a.doneAt || ""); });
@@ -3208,7 +3288,7 @@ function HandoverTodoCard(props) {
       E("input", { type: "checkbox", checked: !!t.done, onChange: function () { toggle(t.id); }, style: { width: 18, height: 18, flexShrink: 0, cursor: "pointer" } }),
       t.done ? null : dueBadge(t.due), toBadge(t.to),
       t.horse ? E("span", { onClick: function () { if (t.horseId) openHorse(t.horseId); }, title: t.horseId ? "カルテを開く" : "", style: { fontSize: 12, fontWeight: 700, color: t.horseId ? "#1B4F8A" : "#374151", textDecoration: t.horseId ? "underline" : "none", cursor: t.horseId ? "pointer" : "default", flexShrink: 0 } }, t.horse) : null,
-      E("div", { style: { flex: 1, fontSize: 13, minWidth: 0, wordBreak: "break-word", color: t.done ? "#9ca3af" : "#111827", textDecoration: t.done ? "line-through" : "none" } }, t.text),
+      E("div", { style: { flex: 1, fontSize: 13, minWidth: 0, wordBreak: "break-word", color: t.done ? "#9ca3af" : "#111827", textDecoration: t.done ? "line-through" : "none" } }, t.text, t.calAdded ? E("span", { title: "Googleカレンダーに登録済み", style: { marginLeft: 4 } }, "📅") : null, t.src ? E("span", { style: { marginLeft: 6, fontSize: 10, color: "#9ca3af" } }, "（" + t.src + "）") : null),
       t.by ? E("span", { style: { fontSize: 10, color: "#9ca3af", flexShrink: 0 } }, t.by) : null,
       E("button", { onClick: function () { del(t.id); }, title: "削除", style: { border: "none", background: "none", color: "#9ca3af", fontSize: 16, cursor: "pointer", padding: "0 4px", flexShrink: 0 } }, "×"));
   };
@@ -3247,6 +3327,7 @@ function HandoverTodoCard(props) {
       "宛先", ["全員", "佐藤", "關"].map(function (v) { return E("button", { key: v, onClick: function () { setTo(v); }, style: { fontSize: 11, padding: "2px 8px", borderRadius: 6, border: "1px solid #d1d5db", background: to === v ? "#1B4F8A" : "#fff", color: to === v ? "#fff" : "#374151", cursor: "pointer" } }, v); }),
       E("span", { style: { marginLeft: 6 } }, "期日"), E("input", { type: "date", value: due, onChange: function (e) { setDue(e.target.value); }, style: { fontSize: 11, padding: "1px 4px", border: "1px solid #d1d5db", borderRadius: 4 } }),
       [["今日", 0], ["明日", 1]].map(function (p) { return E("button", { key: p[0], onClick: function () { var d = new Date(today + "T00:00:00"); d.setDate(d.getDate() + p[1]); setDue(d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0")); }, style: { fontSize: 11, padding: "2px 6px", borderRadius: 6, border: "1px solid #d1d5db", background: "#fff", cursor: "pointer" } }, p[0]); }),
+      due ? E("label", { style: { fontSize: 11, color: "#374151", cursor: "pointer" } }, E("input", { type: "checkbox", checked: toCal, onChange: function (e) { setToCal(e.target.checked); }, style: { marginRight: 3, verticalAlign: "middle" } }), "📅カレンダーにも") : null,
       E("span", { style: { marginLeft: 6 } }, "馬"), E("input", { list: "hoHorses", value: hq, placeholder: "（任意）", onChange: function (e) { setHq(e.target.value); }, style: { fontSize: 11, padding: "2px 6px", border: "1px solid #d1d5db", borderRadius: 4, width: 150 } }),
       E("datalist", { id: "hoHorses" }, horseList.map(function (n, i) { return E("option", { key: i, value: n }); }))),
     E("div", { style: { maxHeight: 420, overflowY: "auto" } },
@@ -3263,7 +3344,7 @@ function DashExtras(props) {
     React.createElement(CalendarCard, { cfg: props.calCfg, farmNames: props.farmNames }),
     React.createElement("div", { style: { display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 16, alignItems: "flex-start" } },
       React.createElement(WeatherCard, null),
-      React.createElement(HandoverTodoCard, { todos: props.todos, onUpdate: props.onUpdateTodos, cases: props.cases, horses: props.horses, farms: props.farms, currentVet: props.currentVet, onOpenCase: props.onOpenCase, onCloseCase: props.onCloseCase, onPatchCase: props.onPatchCase })));
+      React.createElement(HandoverTodoCard, { calCfg: props.calCfg, todos: props.todos, onUpdate: props.onUpdateTodos, cases: props.cases, horses: props.horses, farms: props.farms, currentVet: props.currentVet, onOpenCase: props.onOpenCase, onCloseCase: props.onCloseCase, onPatchCase: props.onPatchCase })));
 }
 function MemoInbox({ memos, onUpdate, onOpenCase, cases, horses, compact, phone }) {
   const E = React.createElement;
@@ -14240,7 +14321,10 @@ function App() {
   React.useEffect(() => { if (FIREBASE_ENABLED) firestoreWrite("todos", todos); }, [todos]);
   React.useEffect(() => { if (FIREBASE_ENABLED) firestoreWrite("otherDocs", otherDocs); }, [otherDocs]);
   // Claude（Cowork）がメモをカルテ化するための入口（ログイン済みの本番画面でのみ使う）
-  React.useEffect(() => { window.__emr = { saveCase, setCases, setHorses, setFarms, setMemos, getMemos: () => memos, getState: () => ({farms, horses, drugsMaster, treatmentsMaster, cases, memos, vets, currentVet}), newRecordId, newRowId, getSyncReport }; });
+  React.useEffect(() => { window.__emr = { saveCase, setCases, setHorses, setFarms, setMemos, getMemos: () => memos, getState: () => ({farms, horses, drugsMaster, treatmentsMaster, cases, memos, vets, currentVet}), newRecordId, newRowId, getSyncReport,
+    // 2026-12-04 チャット（Claude）からToDoを登録: addTodo({ text, to: "全員"|"佐藤"|"關", due: "YYYY-MM-DD", horse: "馬名", cal: true }) → 登録したToDoを返す
+    getTodos: () => todos,
+    addTodo: (o) => { o = o || {}; const t = newTodo(Object.assign({ src: "チャット" }, o), o.by || currentVet, horses); if (!t.text) return null; setTodos(p => (p || []).concat([t])); if (o.cal !== false && t.due) todoSendToCal(calCfg, t, setTodos); return t; } }; });
   React.useEffect(() => { if (FIREBASE_ENABLED) firestoreWrite("vets", vets); }, [vets]);
   // currentVet（獣医師（現在））は端末ごとの設定 → 同期しない（localStorage のみ）
 
@@ -16222,6 +16306,7 @@ function App() {
         /*#__PURE__*/React.createElement("div", {style: {flex: 1}}, /*#__PURE__*/React.createElement("div", {style: {fontWeight: 700, fontSize: 16}}, "診療メモ"), /*#__PURE__*/React.createElement("div", {style: {fontSize: 11, color: "#6b7280"}}, todayJST() + "　" + (syncStatus === "synced" ? "☁ 同期済" : syncStatus === "syncing" ? "☁ 同期中" : syncStatus === "local" ? "ローカル" : "⚠ " + syncStatus))),
         /*#__PURE__*/React.createElement("button", {className: "btn btn-sm btn-secondary", onClick: () => { location.hash = ""; setMemoMode(false); }}, "通常画面")),
       /*#__PURE__*/React.createElement(MemoInbox, {memos: memos, onUpdate: setMemos, cases: cases, horses: horses, phone: true}),
+      React.createElement(MemoTodoQuick, {todos: todos, onUpdate: setTodos, horses: horses, currentVet: currentVet, calCfg: calCfg}),
       /*#__PURE__*/React.createElement("div", {style: {fontSize: 11, color: "#6b7280", marginTop: 10, lineHeight: 1.6}}, "この画面をホーム画面に追加しておくと、牧場でそのまま開けます（Safariの共有 → ホーム画面に追加）。メモは事務所のパソコン・iPadにも同期されます。"));
   }
   return /*#__PURE__*/React.createElement("div", {
