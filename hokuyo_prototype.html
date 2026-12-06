@@ -1991,6 +1991,48 @@ return viFee+t+d+vf+Number(v.adjustFee||0);
 // ・牧場：カルテに farmId があればそれ（診療当時の管理者）、無ければ馬マスタの所属牧場
 // ・一般カルテの計上月：FileMaker取込分（source==="FM"）はカルテの診療日（openDate）の月に全診療をまとめて計上（FMの請求書と同じ）
 //   アプリで作ったカルテは診療日ごとにその月へ計上
+// ═══ 2026-12-07 院長指示: 締め済みの月の日付でカルテを追加・訂正したら確認する ═══
+// 戻り値: { yms: [締め済みで影響を受ける請求月 "YYYY-MM"], farmName, target: 締め後追加が載る月 }
+function closedYmsTouched(uc, old, farms, horses, closedMonths) {
+  var none = { yms: [] };
+  if (!uc || !closedMonths || !closedMonths.length) return none;
+  var h = (horses || []).find(function (x) { return x.id === uc.horseId; });
+  var fid = uc.farmId || (h && h.farmId); if (!fid) return none;
+  var farm = (farms || []).find(function (f) { return Number(f.id) === Number(fid); });
+  var cycle = (farm && farm.billingCycle) || "末〆"; if (cycle === "請求なし") return none;
+  var ymOf = function (d) { if (!d || d.length < 10) return ""; var y = +d.slice(0, 4), m = +d.slice(5, 7), day = +d.slice(8, 10); if (cycle === "20日〆" && day > 20) { m++; if (m > 12) { m = 1; y++; } } return y + "-" + String(m).padStart(2, "0"); };
+  var mine = closedMonths.filter(function (c) { return Number(c.farmId) === Number(fid); });
+  var closedSet = new Set(mine.filter(function (c) { return !c.reopened; }).map(function (c) { return c.year + "-" + String(c.month).padStart(2, "0"); }));
+  if (!closedSet.size) return none;
+  var out = new Set();
+  var sig = function (r) { var o = Object.assign({}, r); delete o.rid; delete o.seq; delete o.updatedAt; return JSON.stringify(o); };
+  var add = function (d) { var ym = ymOf(d); if (ym && closedSet.has(ym)) out.add(ym); };
+  var rk = uc.type === "一般" ? "visits" : uc.type === "繁殖" ? "findings" : null;
+  if (rk) {
+    var oldRows = (old && old[rk]) || [];
+    var oldByRid = new Map(oldRows.filter(function (r) { return r && r.rid; }).map(function (r) { return [r.rid, r]; }));
+    var oldSigs = new Set(oldRows.map(function (r) { return r ? sig(r) : ""; }));
+    var fmGen = uc.source === "FM" && uc.type === "一般";
+    (uc[rk] || []).forEach(function (r) {
+      if (!r || !r.date) return;
+      var o = r.rid ? oldByRid.get(r.rid) : null;
+      if (o ? sig(o) === sig(r) : oldSigs.has(sig(r))) return;   // 変更なし
+      add(fmGen ? (uc.openDate || r.date) : r.date);
+      if (o && o.date && o.date !== r.date) add(fmGen ? (uc.openDate || o.date) : o.date);
+    });
+    var newRids = new Set((uc[rk] || []).map(function (r) { return r && r.rid; }).filter(Boolean));
+    oldRows.forEach(function (o) { if (o && o.rid && o.date && !newRids.has(o.rid)) add(fmGen ? (uc.openDate || o.date) : o.date); });   // 削除した行
+  } else if (uc.type === "薬事") {
+    var d = uc.openDate || (uc.visits && uc.visits[0] && uc.visits[0].date) || "";
+    var changed = !old || JSON.stringify(old.pharmaItems || []) !== JSON.stringify(uc.pharmaItems || []) || (old.openDate || "") !== (uc.openDate || "");
+    if (changed) { add(d); if (old && old.openDate && old.openDate !== uc.openDate) add(old.openDate); }
+  }
+  var yms = Array.from(out).sort();
+  if (!yms.length) return none;
+  var last = yms[yms.length - 1], y = +last.slice(0, 4), m = +last.slice(5, 7), target = "";
+  for (var k = 0; k < 36; k++) { m++; if (m > 12) { m = 1; y++; } var key = y + "-" + String(m).padStart(2, "0"); if (!closedSet.has(key)) { target = key; break; } }
+  return { yms: yms, farmName: farm ? farm.name : "", target: target };
+}
 function caseBelongsToFarm(c, farmId, farmHorseIds){ if (c && c.farmId) return Number(c.farmId) === Number(farmId); return !!(c && c.horseId && farmHorseIds && farmHorseIds.has(c.horseId)); }
 function visitInPeriod(c, v, start, end){ if (!v || !v.date) return false; if (c && c.draft) return false; /* AI下書きは確定するまで請求に載せない */ if (c && c.source === "FM" && c.type === "一般") { var d = c.openDate || ""; return d >= start && d <= end; } return v.date >= start && v.date <= end; }
 function calcCaseTotal(c,dm){
@@ -7960,12 +8002,22 @@ function BillingPage({
     if (existing && !existing.reopened) return alert("\u3059\u3067\u306B\u7DE0\u3081\u6E08\u307F\u3067\u3059");
     if (!confirm(fb.farm.name + " " + label + " \u3092\u7DE0\u3081\u307E\u3059\u304B\uFF1F\n\u8ACB\u6C42\u984D: \xA5" + fb.total.toLocaleString() + "\uFF08\u7A0E\u629C\uFF09")) return;
     const now = new Date().toISOString();
-    const histEntry = {action: "\u7DE0\u3081", date: now, amount: fb.total, taxIncl: fb.total + Math.floor(fb.total * 0.1)};
-    if (existing) {
-      setClosedMonths(prev => prev.map(c => c.key === k ? Object.assign({}, c, {reopened: false, closedAt: now, amount: fb.total, history: [...(c.history || []), histEntry]}) : c));
-    } else {
-      setClosedMonths(prev => [...prev, {key: k, farmId: fb.farm.id, year: Number(billingYear), month: Number(billingMonth), closedAt: now, amount: fb.total, reopened: false, history: [histEntry]}]);
-    }
+    const histEntry = {action: "\u7DE0\u3081", date: now, amount: fb.total, taxIncl: fb.total + Math.floor(fb.total * 0.1), late: fb.lateTotal || 0};
+    // 2026-12-07: 締めた時点の請求内容を固定（カルテごとの額・請求書の明細）。載せた「締め後追加」の元の月は請求済みの額を更新して二重に載せない
+    const y0 = Number(billingYear), m0 = Number(billingMonth);
+    const snap = { amount: fb.ownTotal != null ? fb.ownTotal : fb.total, lateTotal: fb.lateTotal || 0, lateItems: fb.lateItems || [], generalTotal: fb.generalTotal, breedingTotal: fb.breedingTotal, pharmaTotal: fb.pharmaTotal, caseTotals: farmCaseTotals(fb.farm, y0, m0), items: buildInvoiceItems(fb) };
+    const srcYms = new Set((fb.lateItems || []).map(it => it.ym));
+    setClosedMonths(prev => {
+      const upd = prev.map(c => {
+        if (c.key === k) return Object.assign({}, c, snap, {reopened: false, closedAt: now, history: [...(c.history || []), histEntry]});
+        if (!c.reopened && Number(c.farmId) === Number(fb.farm.id) && srcYms.has(ymKey(c.year, c.month))) {
+          const amt = (fb.lateItems || []).filter(it => it.ym === ymKey(c.year, c.month)).reduce((s, it) => s + it.diff, 0);
+          return Object.assign({}, c, {caseTotals: farmCaseTotals(fb.farm, c.year, c.month), history: [...(c.history || []), {action: "締め後追加を請求", date: now, toYm: ymKey(y0, m0), amount: amt}]});
+        }
+        return c;
+      });
+      return existing ? upd : [...upd, Object.assign({key: k, farmId: fb.farm.id, year: y0, month: m0, closedAt: now, reopened: false, history: [histEntry]}, snap)];
+    });
   };
   const reopenMonth = (fb) => {
     const k = closedKey(fb.farm.id, billingYear, billingMonth);
@@ -8026,8 +8078,53 @@ function BillingPage({
       .reduce((s, f) => s + calcBreedingVisitTotal(f, bm), 0);
   };
 
+  // ═══ 2026-12-07 院長指示: 締め後の追加・訂正は、締めた月はそのまま（請求額・明細を固定）にし、次の未締め月の請求に「○月分追加」として載せる ═══
+  const ymKey = (y, m) => y + "-" + String(m).padStart(2, "0");
+  const ymLabel = ym => Number(String(ym).slice(5, 7)) + "月";
+  const closedRec = (fid, y, m) => { const r = closedMonths.find(c => c.key === closedKey(fid, y, m)); return r && !r.reopened ? r : null; };
+  // 牧場×月のカルテごとの請求額（税抜）
+  const farmCaseTotals = (farm, y, m) => {
+    const period = getPeriod(farm.billingCycle || "末〆", y, m);
+    const ids = new Set(horses.filter(h => h.farmId === farm.id).map(h => h.id));
+    const out = {};
+    cases.forEach(c => {
+      if (!caseBelongsToFarm(c, farm.id, ids)) return;
+      let t = 0;
+      if (c.type === "一般") t = (c.visits || []).filter(v => visitInPeriod(c, v, period.start, period.end)).reduce((s, v) => s + calcVisitTotal(v, drugsMaster), 0);
+      else if (c.type === "繁殖") t = calcBreedingPeriodTotal(c, period.start, period.end);
+      else if (c.type === "薬事") { const d = getCaseDate(c); if (d >= period.start && d <= period.end) t = (c.pharmaItems || []).reduce((ss, pi) => ss + (pi.price || 0), 0); }
+      if (t) out[c.id] = t;
+    });
+    return out;
+  };
+  // 締め済み月の、まだ請求していない追加・訂正（今のカルテの額 − 請求済みの額）
+  const pendingLate = (farm, rec) => {
+    const cur = farmCaseTotals(farm, rec.year, rec.month);
+    const ym = ymKey(rec.year, rec.month);
+    if (!rec.caseTotals) { const d = Object.values(cur).reduce((s, v) => s + v, 0) - (rec.amount || 0); return d ? [{ ym, caseId: null, diff: d }] : []; }
+    const out = [];
+    new Set([...Object.keys(cur), ...Object.keys(rec.caseTotals)]).forEach(id => { const d = (cur[id] || 0) - (Number(rec.caseTotals[id]) || 0); if (d) out.push({ ym, caseId: Number(id), diff: d }); });
+    return out;
+  };
+  // 締め後追加を載せる月＝その締め月より後の、まだ締めていない最初の月
+  const lateTarget = (fid, y, m) => { let yy = y, mm = m; for (let k = 0; k < 36; k++) { mm++; if (mm > 12) { mm = 1; yy++; } if (!closedRec(fid, yy, mm)) return ymKey(yy, mm); } return ""; };
+  // 未締めの月 y-m に載る締め後追加
+  const lateFor = (farm, y, m) => {
+    if (closedRec(farm.id, y, m)) return [];
+    const key = ymKey(y, m), out = [];
+    const self = closedMonths.find(c => c.key === closedKey(farm.id, y, m));
+    if (self && self.reopened && self.lateItems) self.lateItems.forEach(it => out.push(it));   // 締めを解除した月：前に載せた分を残す
+    closedMonths.forEach(r => {
+      if (r.reopened || Number(r.farmId) !== Number(farm.id)) return;
+      if (ymKey(r.year, r.month) >= key || lateTarget(farm.id, r.year, r.month) !== key) return;
+      pendingLate(farm, r).forEach(it => out.push(it));
+    });
+    return out;
+  };
   // 指定月の請求額を計算（任意の年月に対応）
   const calcFarmMonthBilling = (farm, y, m) => {
+    const recF = closedRec(farm.id, y, m);   // 締め済みは締めたときの額で固定
+    if (recF && recF.caseTotals) return { generalTotal: recF.generalTotal || 0, breedingTotal: recF.breedingTotal || 0, pharmaTotal: recF.pharmaTotal || 0, lateTotal: recF.lateTotal || 0, total: (recF.amount || 0) + (recF.lateTotal || 0) };
     const period = getPeriod(farm.billingCycle || "末〆", y, m);
     const farmHorseIds = new Set(horses.filter(h => h.farmId === farm.id).map(h => h.id));
     const generalTotal = cases.filter(c => c.type === "一般" && caseBelongsToFarm(c, farm.id, farmHorseIds)).reduce((s, c) => {
@@ -8039,7 +8136,8 @@ function BillingPage({
       generalTotal,
       breedingTotal,
       pharmaTotal,
-      total: generalTotal + breedingTotal + pharmaTotal
+      lateTotal: lateFor(farm, y, m).reduce((s, it) => s + it.diff, 0),
+      get total() { return generalTotal + breedingTotal + pharmaTotal + this.lateTotal; }
     };
   };
 
@@ -8128,7 +8226,15 @@ function BillingPage({
       const generalTotal = generalCases.reduce((s, c) => s + (c.visits||[]).filter(v => visitInPeriod(c, v, period.start, period.end)).reduce((vs, v) => vs + calcVisitTotal(v, drugsMaster), 0), 0);
       const breedingTotal = breedingCases.reduce((s, c) => s + calcBreedingPeriodTotal(c, period.start, period.end), 0);
       const pharmaTotal = pharmaCases.reduce((s, c) => (c.pharmaItems || []).reduce((ss, pi) => ss + (pi.price || 0), s), 0);
-      const total = generalTotal + breedingTotal + pharmaTotal;
+      const ownTotal = generalTotal + breedingTotal + pharmaTotal;
+      const recC = closedRec(farm.id, y, m);
+      const frozen = !!(recC && recC.caseTotals);   // 2026-12-07 以降に締めた月は締め時の額で固定
+      const lateItems = frozen ? (recC.lateItems || []) : lateFor(farm, y, m);
+      const lateTotal = frozen ? (recC.lateTotal || 0) : lateItems.reduce((s, it) => s + it.diff, 0);
+      const total = frozen ? (recC.amount || 0) + lateTotal : ownTotal + lateTotal;
+      const pendingLateItems = recC ? pendingLate(farm, recC) : [];
+      const pendingLateTotal = pendingLateItems.reduce((s, it) => s + it.diff, 0);
+      const pendingTarget = recC && pendingLateTotal ? lateTarget(farm.id, y, m) : "";
       const caseCount = generalCases.length + breedingCases.length + pharmaCases.length;
       const monthPayments = calcFarmMonthPayments(farm.id, y, m);
       const prevInvoice = calcCarryover(farm.id, y, m);        // 前回請求額（税込）
@@ -8143,9 +8249,16 @@ function BillingPage({
         generalCases,
         breedingCases,
         pharmaCases,
-        generalTotal,
-        breedingTotal,
-        pharmaTotal,
+        generalTotal: frozen ? (recC.generalTotal || 0) : generalTotal,
+        breedingTotal: frozen ? (recC.breedingTotal || 0) : breedingTotal,
+        pharmaTotal: frozen ? (recC.pharmaTotal || 0) : pharmaTotal,
+        ownTotal: frozen ? (recC.amount || 0) : ownTotal,
+        lateItems,
+        lateTotal,
+        pendingLateItems,
+        pendingLateTotal,
+        pendingTarget,
+        frozen,
         total,
         totalTaxIncl: taxIncl(total),
         adjustment,
@@ -8157,8 +8270,8 @@ function BillingPage({
         prevCarryover,
         nextCarryover
       };
-    }).filter(x => x.caseCount > 0 || x.prevCarryover !== 0 || x.monthPayments > 0 || x.adjustment !== 0).sort((a, b) => b.total - a.total);
-  }, [cases, horses, farms, drugsMaster, billingYear, billingMonth, payments, carryover, billingActual]);
+    }).filter(x => x.caseCount > 0 || x.prevCarryover !== 0 || x.monthPayments > 0 || x.adjustment !== 0 || x.lateTotal !== 0 || x.pendingLateTotal !== 0).sort((a, b) => b.total - a.total);
+  }, [cases, horses, farms, drugsMaster, billingYear, billingMonth, payments, carryover, billingActual, closedMonths]);
   const filteredBilling = farmBilling.filter(fb => {
     if (billingCycleFilter && (fb.farm.billingCycle || "末〆") !== billingCycleFilter) return false;
     if (searchFarm) {
@@ -8334,8 +8447,8 @@ function BillingPage({
   };
 
   // 請求書PDF（現行請求書フォーマット準拠）
-  const printInvoice = fb => {
-    const w = window.open("", "_blank", "width=800,height=1100");
+  // 請求書の明細行（締めるときに保存し、締め済み月の再印刷はこの保存分を使う）
+  const buildInvoiceItems = fb => {
     const items = [];
 
     // ── 一般カルテ: 1病名1行（初診日・馬名・病症名・金額） ──
@@ -8375,6 +8488,21 @@ function BillingPage({
         items.push({ date: cDate, horse: horseName, desc: drugName + doseStr, amount: pi.price || 0, section: "薬事" });
       });
     });
+
+    // ── 2026-12-07 締め後の追加・訂正（前月以前の分） ──
+    (fb.lateItems || []).forEach(it => {
+      const c = it.caseId ? cases.find(x => x.id === it.caseId) : null;
+      const h = c && c.horseId ? horses.find(x => x.id === c.horseId) : null;
+      const sec = c && (c.type === "繁殖" || c.type === "薬事") ? c.type : "一般";
+      const what = !c ? "診療代" : c.type === "繁殖" ? "繁殖診療代" : c.type === "薬事" ? "薬品代" : (c.diagnosis || "診療");
+      items.push({ date: it.ym.replace("-", "/"), horse: h ? h.name : "", desc: what + "（" + ymLabel(it.ym) + "分 " + (it.diff >= 0 ? "追加" : "訂正") + "）", amount: it.diff, section: sec, late: true });
+    });
+    return items;
+  };
+  const printInvoice = fb => {
+    const w = window.open("", "_blank", "width=800,height=1100");
+    const recP = closedRec(fb.farm.id, Number(billingYear), Number(billingMonth));
+    const items = recP && recP.items ? recP.items.map(x => Object.assign({}, x)) : buildInvoiceItems(fb);
 
     // セクション別小計
     const secTotals = {"一般": 0, "繁殖": 0, "薬事": 0};
@@ -9253,7 +9381,7 @@ function BillingPage({
           const info = filteredBilling.map(fb => {
             const closed = isMonthClosed(fb.farm.id);
             const rec = getClosedRecord(fb.farm.id);
-            const diff = rec && !rec.reopened ? fb.total - rec.amount : 0;
+            const diff = closed ? (fb.pendingLateTotal || 0) : 0;
             return {farm: fb.farm.name, closed, diff, total: fb.total, paid: fb.monthPayments, balance: fb.nextCarryover};
           });
           const changed = info.filter(x => x.diff !== 0);
@@ -9479,7 +9607,7 @@ function BillingPage({
   }, "\u5408\u8A08"), /*#__PURE__*/React.createElement("th", {style: {textAlign: "right"}}, "\u8ABF\u6574(\u7A0E\u8FBC)"), /*#__PURE__*/React.createElement("th", {style: {textAlign: "right"}}, "\u8ACB\u6C42\u984D(\u7A0E\u8FBC)"), /*#__PURE__*/React.createElement("th", null, "\u72B6\u614B"), /*#__PURE__*/React.createElement("th", null, "\u64CD\u4F5C"))), /*#__PURE__*/React.createElement("tbody", null, filteredBilling.filter(fb => fb.caseCount > 0 || fb.adjustment !== 0 || fb.prevCarryover !== 0).map(fb => {
     const closed = isMonthClosed(fb.farm.id);
     const rec = getClosedRecord(fb.farm.id);
-    const amountChanged = rec && !rec.reopened && rec.amount !== fb.total;
+    const amountChanged = closed && (fb.pendingLateTotal || 0) !== 0;
     return /*#__PURE__*/React.createElement("tr", {
     key: fb.farm.id,
     style: {
@@ -9511,7 +9639,7 @@ function BillingPage({
       textAlign: "right",
       fontWeight: 700
     }
-  }, "\xA5", fb.total.toLocaleString(), amountChanged && React.createElement("div", {style: {fontSize: 9, color: "#dc2626"}}, "\u7DE0\u3081\u6642\u304B\u3089\u5DEE\u984D \xA5" + (fb.total - rec.amount).toLocaleString())),
+  }, "\xA5", fb.total.toLocaleString(), amountChanged && React.createElement("div", {style: {fontSize: 9, color: "#dc2626"}}, "締め後の追加・訂正 ¥" + fb.pendingLateTotal.toLocaleString() + (fb.pendingTarget ? " → " + ymLabel(fb.pendingTarget) + "分へ" : "")), (fb.lateTotal || 0) !== 0 && React.createElement("div", {style: {fontSize: 9, color: "#b45309"}}, "うち前月以前の追加 ¥" + fb.lateTotal.toLocaleString())),
   /*#__PURE__*/React.createElement("td", {
     style: {textAlign: "right", color: fb.adjustment ? "#ea580c" : "#d1d5db", cursor: "pointer", textDecoration: "underline dotted"},
     title: fb.adjustmentMemo || "\u30AF\u30EA\u30C3\u30AF\u3067\u8ABF\u6574\u984D\uFF08\u5024\u5F15\u304D\u306F\u30DE\u30A4\u30CA\u30B9\uFF09\u3092\u5165\u529B",
@@ -14356,7 +14484,7 @@ function App() {
   React.useEffect(() => { if (FIREBASE_ENABLED) firestoreWrite("todos", todos); }, [todos]);
   React.useEffect(() => { if (FIREBASE_ENABLED) firestoreWrite("otherDocs", otherDocs); }, [otherDocs]);
   // Claude（Cowork）がメモをカルテ化するための入口（ログイン済みの本番画面でのみ使う）
-  React.useEffect(() => { window.__emr = { saveCase, setCases, setHorses, setFarms, setMemos, getMemos: () => memos, getState: () => ({farms, horses, drugsMaster, treatmentsMaster, cases, memos, vets, currentVet}), newRecordId, newRowId, getSyncReport,
+  React.useEffect(() => { window.__emr = { saveCase: c => saveCase(Object.assign({}, c, { _noCloseCheck: true })), setCases, setHorses, setFarms, setMemos, getMemos: () => memos, getState: () => ({farms, horses, drugsMaster, treatmentsMaster, cases, memos, vets, currentVet}), newRecordId, newRowId, getSyncReport,
     // 2026-12-04 チャット（Claude）からToDoを登録: addTodo({ text, to: "全員"|"佐藤"|"關", due: "YYYY-MM-DD", horse: "馬名", cal: true }) → 登録したToDoを返す
     getTodos: () => todos,
     addTodo: (o) => { o = o || {}; const t = newTodo(Object.assign({ src: "チャット" }, o), o.by || currentVet, horses); if (!t.text) return null; setTodos(p => (p || []).concat([t])); if (o.cal !== false && t.due) todoSendToCal(calCfg, t, setTodos); return t; } }; });
@@ -14878,7 +15006,22 @@ function App() {
     setEditingCase(c);
     setPage(c.type === "一般" ? "general_edit" : c.type === "繁殖" ? "breeding_edit" : "pharma_edit");
   };
+  const lateAckRef = React.useRef(new Set());   // 2026-12-07 締め済み月への保存確認（この画面を開いている間はカルテ×月ごとに1回）
   const saveCase = uc0 => {
+    if (uc0 && uc0._noCloseCheck) { uc0 = Object.assign({}, uc0); delete uc0._noCloseCheck; }
+    else {
+      const hit = closedYmsTouched(uc0, cases.find(c => c.id === uc0.id), farms, horses, closedMonths);
+      if (hit.yms.length) {
+        const ackKey = uc0.id + ":" + hit.yms.join(",");
+        if (!lateAckRef.current.has(ackKey)) {
+          const ms = hit.yms.map(ym => Number(ym.slice(5, 7)) + "月").join("・");
+          const tg = hit.target ? Number(hit.target.slice(5, 7)) + "月" : "次の月";
+          const ok = confirm("⚠ 締め済みの月のカルテを追加・訂正しようとしています\n\n" + hit.farmName + " の " + ms + "分は、すでに締めて請求済みです。\n保存すると、この追加・訂正分は次の請求（" + tg + "分）に「" + ms + "分 追加」として載ります。\n\n" + ms + "分の請求書を出し直す場合は、先に「請求・領収」で " + ms + " の締めを解除してください。\n\nこのまま保存しますか？");
+          if (!ok) { showToast("保存しませんでした（締め済みの月）"); return; }
+          lateAckRef.current.add(ackKey);
+        }
+      }
+    }
     const uc = Object.assign({}, uc0, { updatedAt: new Date().toISOString() });   // ダッシュボード「直近の診療」用の最終更新日時
     // 行（来院・所見）に rid を付与（未付与の新規行のみ）
     const rk = uc.type === "一般" ? "visits" : uc.type === "繁殖" ? "findings" : null;
