@@ -37,7 +37,7 @@ tbody tr{border-top:1px solid #f3f4f6}tbody tr:hover{background:#f9fafb}
 select.inp{font-size:16px;min-height:40px;-webkit-appearance:menulist;appearance:menulist}
 .inp-sm{width:100%;padding:6px 10px;border-radius:6px;border:1px solid #d1d5db}
 .lbl{font-size:11px;font-weight:600;color:#6b7280;display:block;margin-bottom:4px}
-.breed-two-col{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:16px;align-items:start}.breed-chart{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto}@media(max-width:1100px){.breed-two-col{grid-template-columns:1fr}.breed-chart{position:static;max-height:none}}
+.breed-two-col{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}.breed-chart{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;border-top:4px solid #7c3aed}.breed-input{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;border-top:4px solid #0f766e}.bf-row:hover{background:#f0fdfa!important}.breed-chart .bc-item:hover{background:#faf5ff}@media(max-width:1100px){.breed-two-col{grid-template-columns:1fr}.breed-chart,.breed-input{position:static;max-height:none}}
 .modal-overlay{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:1000}
 .modal{background:#fff;border-radius:16px;padding:24px;width:560px;max-height:85vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.2)}
 .finding-input{width:55px;padding:4px 6px;border:1px solid #d1d5db;border-radius:6px;font-size:12px;text-align:center}
@@ -7063,6 +7063,10 @@ function BreedingInputPage({
     }
     return [normalizeFinding({date: todayJST()})];
   });
+  // 2026-12-06 院長指示: 所見入力は選んだ1回分だけ開く（他は1行）。経過記録を押すとその回を開く
+  const [activeF, setActiveF] = useState(0);
+  const bfJumpRef = React.useRef(null);
+  useEffect(() => { if (bfJumpRef.current) { const ni = findings.indexOf(bfJumpRef.current); bfJumpRef.current = null; if (ni >= 0) { setActiveF(ni); return; } } if (activeF >= findings.length) setActiveF(0); }, [findings]);
   const horse = horses.find(h => h.id === Number(selectedHorse));
   const farm = horse ? farms.find(f => f.id === horse.farmId) : null;
   // 前シーズンのカルテ（参照表示・前年情報の引き継ぎ）
@@ -7073,6 +7077,7 @@ function BreedingInputPage({
   const foalDue = prevInfo && prevInfo.result === "受胎" && prevInfo.insDate ? addDaysStr(prevInfo.insDate, 340) : "";
   const addF = () => setFindings(p => {
     const newF = normalizeFinding({date: todayJST(), vet: currentVet || "佐藤"});
+    bfJumpRef.current = newF;
     // 新規行を一番上（最新日付順の先頭）に追加
     return [newF, ...p].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
   });
@@ -7081,7 +7086,7 @@ function BreedingInputPage({
       ...f,
       [k]: v
     } : f);
-    if (k === "date") return updated.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    if (k === "date") { bfJumpRef.current = updated[i]; return updated.sort((a, b) => (b.date || "").localeCompare(a.date || "")); }
     return updated;
   });
 
@@ -7406,26 +7411,28 @@ function BreedingInputPage({
       marginBottom: 16
     }
   }, kase && /*#__PURE__*/React.createElement("div", {style:{display:"flex",alignItems:"center",gap:14,marginBottom:14,flexWrap:"wrap"}}, /*#__PURE__*/React.createElement("span", {style:{fontSize:22,fontWeight:800,color:"#111827"}}, horse?.name || "—"), /*#__PURE__*/React.createElement("span", {style:{fontSize:14,color:"#2563eb",fontWeight:600}}, farm?.name || ""), !unlockHorse && /*#__PURE__*/React.createElement("button", {className:"btn btn-secondary btn-sm", title:"入力間違いなどで馬を選び直す", onClick:()=>{ if (confirm("このカルテの馬を変更しますか？\n（入力間違いの修正用。選び直すと自動保存されます）")) setUnlockHorse(true); }}, "馬を変更"), unlockHorse && /*#__PURE__*/React.createElement("div", {style:{minWidth:260}}, /*#__PURE__*/React.createElement(HorseSearchSelect, {horses:horses.filter(h=>!h.sex||h.sex==="牝"),farms:farms,cases:cases,value:selectedHorse,onChange:v=>{ if (v) setSelectedHorse(v); },onAddHorse:onAddHorse,onAddFarm:onAddFarm,defaultSex:"牝"})), (() => { const stCol = {"継続中":"blue","種付中":"pink","受胎":"purple","不受胎":"red"}; return /*#__PURE__*/React.createElement("span", {className:"badge badge-"+(stCol[bStatus]||"gray"),style:{fontSize:12,padding:"4px 10px"}}, bStatus||"—"); })(), bSituation && (() => { const siCol = {"子付き":"orange","空胎":"blue","上がり":"green"}; return /*#__PURE__*/React.createElement("span", {className:"badge badge-"+(siCol[bSituation]||"gray"),style:{fontSize:12,padding:"4px 10px"}}, bSituation); })(), prevInfo && /*#__PURE__*/React.createElement("span", {title:"前シーズンの結果。所見は右の「前年の経過」と下の過去記録で参照できます", style:{fontSize:12,padding:"4px 10px",borderRadius:8,background:prevInfo.result==="受胎"?"#ede9fe":prevInfo.result==="不受胎"?"#fee2e2":"#f3f4f6",color:prevInfo.result==="受胎"?"#5b21b6":prevInfo.result==="不受胎"?"#991b1b":"#374151",fontWeight:600}}, "前年(" + prevInfo.season + ") " + prevInfo.result + (prevInfo.insDate ? " 種付" + prevInfo.insDate.slice(5).replace("-","/") : "") + (prevInfo.stallion ? " ♂" + prevInfo.stallion : "") + (foalDue && !foalDate ? "　分娩予定 " + foalDue.slice(5).replace("-","/") : "")), stallion && /*#__PURE__*/React.createElement("span", {style:{fontSize:13,color:"#6b7280"}}, "♂ ", stallion), scheduledExam && /*#__PURE__*/React.createElement("span", {className:"badge badge-purple",style:{fontSize:12,padding:"6px 12px",fontWeight:600}}, "次回予定: ", scheduledExam), !scheduledExam && kase && /*#__PURE__*/React.createElement("span", {className:"badge badge-gray",style:{fontSize:12,padding:"6px 12px"}}, "次回予定: 未設定"), bStatus==="受胎" && insDate && /*#__PURE__*/React.createElement("span", {style:{fontSize:14,fontWeight:700,color:"#5b21b6",background:"#ede9fe",padding:"4px 12px",borderRadius:8,border:"1px solid #7c3aed"}}, "胎齢 ", fetalAge), (bStatus==="種付中" || bStatus==="不受胎") && insDate && daysFromIns >= 0 && /*#__PURE__*/React.createElement("span", {style:{fontSize:14,fontWeight:700,color:daysFromIns>=16?"#fff":"#92400e",background:daysFromIns>=16?"#dc2626":"#fef3c7",padding:"4px 12px",borderRadius:8,border:"1px solid "+(daysFromIns>=16?"#dc2626":"#f59e0b")}}, "種付"+daysFromIns+"日目" + (bStatus==="不受胎" ? "（不受胎）" : daysFromIns>=16 ? " 鑑定時期！" : " → 鑑定まで"+(16-daysFromIns)+"日"))), /*#__PURE__*/React.createElement("div", {style:{display:"grid",gridTemplateColumns: kase ? "1fr 1fr 1fr 1fr 1fr" : "2fr 1fr 1fr 1fr",gap:14,alignItems:"start"}}, kase ? /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "状態"), /*#__PURE__*/React.createElement("div", {style:{display:"flex",flexWrap:"wrap",gap:3}}, ["継続中","種付中","受胎","不受胎"].map(s => { const sc = {"継続中":{bg:"#dbeafe",bc:"#2563eb",c:"#1e40af"},"種付中":{bg:"#fce7f3",bc:"#ec4899",c:"#9d174d"},"受胎":{bg:"#ede9fe",bc:"#7c3aed",c:"#5b21b6"},"不受胎":{bg:"#fee2e2",bc:"#ef4444",c:"#991b1b"}}; const active = bStatus===s; return /*#__PURE__*/React.createElement("button", {key:s,onClick:()=>setBStatus(s),style:{padding:"4px 8px",borderRadius:6,fontSize:10,fontWeight:600,border:"1px solid",cursor:"pointer",borderColor:active?sc[s].bc:"#d1d5db",background:active?sc[s].bg:"#fff",color:active?sc[s].c:"#6b7280"}}, s); })) ) : /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "馬名（検索・新規登録可）"), /*#__PURE__*/React.createElement("div", {style:{display:"flex",gap:6}}, /*#__PURE__*/React.createElement(HorseSearchSelect, {horses:horses.filter(h=>!h.sex||h.sex==="牝"),farms:farms,cases:cases,value:selectedHorse,onChange:v=>{setSelectedHorse(v);if(v){const h=horses.find(x=>x.id===Number(v));if(h)setFilterFarm(String(h.farmId));}},onAddHorse:onAddHorse,onAddFarm:onAddFarm,defaultSex:"牝"})), horse && /*#__PURE__*/React.createElement("div", {style:{fontSize:12,color:"#2563eb",marginTop:4,fontWeight:600}}, horse?.name, " — ", farm?.name), !selectedHorse && /*#__PURE__*/React.createElement("div", {style:{fontSize:12,color:"#dc2626",marginTop:4,fontWeight:700}}, "⚠ 馬名を選ぶまでこのカルテは保存されません") ), kase && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "状況"), /*#__PURE__*/React.createElement("div", {style:{display:"flex",flexWrap:"wrap",gap:3}}, ["子付き","空胎","上がり",""].map(s => { const siCol = {"子付き":{bg:"#fed7aa",bc:"#f97316",c:"#9a3412"},"空胎":{bg:"#dbeafe",bc:"#93c5fd",c:"#1e40af"},"上がり":{bg:"#d1fae5",bc:"#6ee7b7",c:"#065f46"},"":{bg:"#f3f4f6",bc:"#d1d5db",c:"#6b7280"}}; const active = bSituation===s; const label = s || "未設定"; const col = siCol[s] || siCol[""]; return /*#__PURE__*/React.createElement("button", {key:label,onClick:()=>setBSituation(s),style:{padding:"4px 8px",borderRadius:6,fontSize:10,fontWeight:600,border:"1px solid",cursor:"pointer",borderColor:active?col.bc:"#d1d5db",background:active?col.bg:"#fff",color:active?col.c:"#6b7280"}}, label); }) )), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "種付日"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",type:"date",value:insDate,onChange:e=>setInsDate(e.target.value)}), insDate && /*#__PURE__*/React.createElement("div", {style:{fontSize:10,marginTop:2}}, /*#__PURE__*/React.createElement("span", {style:{color:"#7c3aed"}}, "胎齢: ", fetalAge), daysFromIns >= 0 && daysFromIns < 15 && /*#__PURE__*/React.createElement("span", {style:{color:"#f59e0b",marginLeft:6}}, "鑑定まで", 16-daysFromIns, "日"), daysFromIns >= 16 && /*#__PURE__*/React.createElement("span", {style:{color:"#dc2626",fontWeight:700,marginLeft:6}}, "鑑定時期！") )), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "出産日"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",type:"date",value:foalDate,onChange:e=>setFoalDate(e.target.value)}), foalDate && /*#__PURE__*/React.createElement("div", {style:{fontSize:10,color:"#2563eb",marginTop:2}}, "経過: ", daysPost)), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "鑑定日"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",type:"date",value:examDate,onChange:e=>setExamDate(e.target.value)}), scheduledExam && /*#__PURE__*/React.createElement("div", {style:{fontSize:10,color:"#f59e0b",marginTop:2}}, "予定: ", scheduledExam) )), /*#__PURE__*/React.createElement("div", {style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginTop:12}}, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "種牡馬名"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",value:stallion,onChange:e=>setStallion(e.target.value),placeholder:"種牡馬名"}) ), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "繁殖メモ"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",value:note,onChange:e=>setNote(e.target.value),placeholder:"履歴等"}) ))), /*#__PURE__*/React.createElement("div", {className:"breed-two-col"}, /*#__PURE__*/React.createElement("div", {
-    className: "card",
+    className: "card breed-input",
     style: {
-      padding: 20
+      padding: 16
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       justifyContent: "space-between",
       alignItems: "center",
-      marginBottom: 16
+      marginBottom: 12
     }
   }, /*#__PURE__*/React.createElement("h3", {
     style: {
-      fontSize: 14,
-      fontWeight: 700
+      fontSize: 16,
+      fontWeight: 800,
+      color: "#0f766e"
     }
-  }, "\u8A3A\u7642\u8A18\u9332\u30FB\u6240\u898B"), /*#__PURE__*/React.createElement("button", {
+  }, "✏️ 所見の入力", React.createElement("span", { style: { fontSize: 11, color: "#6b7280", fontWeight: 400, marginLeft: 8 } }, findings.length + "回・行を押すと開きます")), /*#__PURE__*/React.createElement("button", {
     className: "btn btn-primary btn-sm",
     onClick: addF
   }, "\uFF0B \u65B0\u898F\u884C")), findings.map((f, i) => {
+    if (i !== activeF) return React.createElement(BreedingFindingRow, { key: i, f: f, onOpen: () => setActiveF(i) });
     // --- 日数自動計算 ---
     const findingDays = insDate && f.date ? daysBetween(insDate, f.date) : -1;
     // 生後日数 (出産日からの日数)
@@ -7468,11 +7475,12 @@ function BreedingInputPage({
     return /*#__PURE__*/React.createElement("div", {
       key: i,
       style: {
-        border: "1px solid #e5e7eb",
+        border: "2px solid #0f766e",
+        boxShadow: "0 2px 10px rgba(15,118,110,0.15)",
         borderRadius: 10,
         padding: 14,
         marginBottom: 10,
-        background: i === 0 ? "#f0fdf4" : f.insem ? "#fef3c7" : f.concep ? "#ede9fe" : "#fafafa"
+        background: f.insem ? "#fffbeb" : f.concep ? "#f5f3ff" : "#f0fdfa"
       }
     }, /*#__PURE__*/React.createElement("div", {
       style: {
@@ -7729,7 +7737,7 @@ function BreedingInputPage({
         borderRadius: 6,
         background: "#fafafa"
       },
-      open: (ovList(f, "L").length || ovList(f, "R").length || f.ovLObs || f.ovRObs || f.estrus || f.fluid || f.edema || f.cyst || f.air || f.memo) ? true : false
+      open: true
     }, /*#__PURE__*/React.createElement("summary", {
       style: {
         fontSize: 11,
@@ -7842,7 +7850,7 @@ function BreedingInputPage({
     })(), "\u5186"))));
   })), /*#__PURE__*/React.createElement("div", null,
     dupCase && /*#__PURE__*/React.createElement("div", {style:{background:"#fef2f2",border:"1px solid #fecaca",color:"#991b1b",borderRadius:8,padding:"8px 12px",fontSize:12,marginBottom:10,fontWeight:600}}, "⚠ " + (horse?.name || "") + " の " + thisSeason + " シーズンのカルテは既にあります（" + ((dupCase.findings||[]).length) + "回）。一覧からそのカルテを開いて追記してください。"),
-    /*#__PURE__*/React.createElement(BreedingChartSummary, {findings: findings, insDate: insDate, foalDate: foalDate, bStatus: bStatus, stallion: stallion, horseName: horse?.name}),
+    /*#__PURE__*/React.createElement(BreedingChartSummary, {findings: findings, insDate: insDate, foalDate: foalDate, bStatus: bStatus, stallion: stallion, horseName: horse?.name, activeIndex: activeF, onPick: setActiveF}),
     prevCase && /*#__PURE__*/React.createElement("div", {style:{marginTop:12,opacity:0.92}}, /*#__PURE__*/React.createElement(BreedingChartSummary, {findings: prevCase.findings || [], insDate: prevCase.inseminationDate || (prevInfo && prevInfo.insDate) || "", foalDate: prevCase.foalingDate || "", bStatus: prevCase.breedingStatus || "", stallion: prevCase.stallion || "", horseName: horse?.name, title: "📘 前年（" + breedingSeasonOf(prevCase) + "）の経過", compact: true}))
   )),
   // ── 過去の繁殖記録 ──
@@ -13726,7 +13734,32 @@ function DocumentsPage({ cases, horses, farms, drugsMaster, treatmentsMasters, c
 }
 
 // ═══════════════ 繁殖カルテ: 経過記録（カルテ風テキスト表示） ═══════════════
-function BreedingChartSummary({ findings, insDate, foalDate, bStatus, stallion, horseName, title, compact }) {
+// 2026-12-06 院長指示: 繁殖カルテの所見入力は選んだ1回分だけ開き、ほかは1行で並べる（押すと開く）
+function BreedingFindingRow({ f, onOpen }) {
+  const E = React.createElement;
+  const bm = typeof INIT_BREEDING_TREATMENTS !== "undefined" ? INIT_BREEDING_TREATMENTS : [];
+  const procs = (f.procedures || []).map(pid => { const m = bm.find(x => x.id === pid); return m ? m.name : String(pid); }).filter(Boolean);
+  const L = ovList(f, "L").join("/") + (f.ovLObs ? "(" + f.ovLObs + ")" : "");
+  const R = ovList(f, "R").join("/") + (f.ovRObs ? "(" + f.ovRObs + ")" : "");
+  const ov = (L || R) ? "左 " + (L || "－") + "　右 " + (R || "－") : "";
+  const ut = [f.estrus && "ES" + f.estrus, f.fluid && "Flu" + f.fluid, f.edema && "Ed" + f.edema, f.cyst && "Cy" + f.cyst, f.air && "Air" + f.air].filter(Boolean).join(" ");
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(f.date || "");
+  const bar = f.insem ? "#ec4899" : f.concep ? "#7c3aed" : f.notConcep ? "#ef4444" : "#cbd5e1";
+  const tag = (t, c, bg) => E("span", { style: { fontSize: 11, fontWeight: 700, color: c, background: bg, borderRadius: 4, padding: "1px 6px" } }, t);
+  return E("div", { onClick: onOpen, title: "押すとこの回を開いて編集", className: "bf-row",
+    style: { display: "flex", gap: 10, alignItems: "baseline", padding: "8px 10px", marginBottom: 6, borderRadius: 8, borderLeft: "4px solid " + bar, background: "#fff", border: "1px solid #eef0f3", borderLeftWidth: 4, borderLeftColor: bar, cursor: "pointer" } },
+    E("span", { style: { fontSize: 14, fontWeight: 700, color: "#111827", minWidth: 62, fontVariantNumeric: "tabular-nums" } }, d ? d[1].slice(2) + "/" + d[2] + "/" + d[3] : (f.date || "日付なし")),
+    E("div", { style: { flex: 1, minWidth: 0, fontSize: 13, color: "#374151", lineHeight: 1.5 } },
+      E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" } },
+        procs.length ? E("span", { style: { fontWeight: 600 } }, procs.join("・")) : null,
+        f.insem ? tag("種付♂", "#9d174d", "#fce7f3") : null, f.concep ? tag("受胎＋", "#166534", "#dcfce7") : null, f.notConcep ? tag("不受胎", "#991b1b", "#fee2e2") : null,
+        !procs.length && !f.insem && !f.concep && !f.notConcep && !ov && !ut && !f.memo ? E("span", { style: { color: "#9ca3af" } }, "記録なし") : null),
+      (ov || ut) ? E("div", { style: { color: "#1d4ed8", fontSize: 12 } }, [ov, ut].filter(Boolean).join("　")) : null,
+      f.memo ? E("div", { style: { color: "#6b7280", fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }, f.memo) : null),
+    f.schedule ? E("span", { style: { fontSize: 12, color: "#7c3aed", whiteSpace: "nowrap" } }, "予定 " + f.schedule) : null,
+    E("span", { style: { fontSize: 12, color: "#0f766e", whiteSpace: "nowrap" } }, "✏️"));
+}
+function BreedingChartSummary({ findings, insDate, foalDate, bStatus, stallion, horseName, title, compact, activeIndex, onPick }) {
   const E = React.createElement;
   const [showAll, setShowAll] = useState(false);
   const bm = typeof INIT_BREEDING_TREATMENTS !== "undefined" ? INIT_BREEDING_TREATMENTS : [];
@@ -13773,11 +13806,11 @@ function BreedingChartSummary({ findings, insDate, foalDate, bStatus, stallion, 
     return "左 " + (L || "－") + "　右 " + (R || "－");
   };
   const uterus = f => [f.estrus && "ES" + f.estrus, f.fluid && "Flu" + f.fluid, f.edema && "Ed" + f.edema, f.cyst && "Cy" + f.cyst, f.air && "Air" + f.air].filter(Boolean).join(" ");
-  const line = (label, text, color) => E("div", { style: { display: "flex", gap: 6, fontSize: 13, lineHeight: 1.6 } },
+  const line = (label, text, color) => E("div", { style: { display: "flex", gap: 6, fontSize: compact ? 13 : 14, lineHeight: 1.6 } },
     E("span", { style: { color: "#9ca3af", flexShrink: 0, width: 28 } }, label), E("span", { style: { color: color || "#111827", whiteSpace: "pre-wrap" } }, text));
   return E("div", { className: "card breed-chart", style: { padding: 16 } },
     E("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 } },
-      E("h3", { style: { fontSize: 14, fontWeight: 700 } }, title || "📋 経過記録"),
+      E("h3", { style: compact ? { fontSize: 14, fontWeight: 700 } : { fontSize: 16, fontWeight: 800, color: "#6d28d9" } }, title || "📋 経過記録"),
       E("span", { style: { fontSize: 11, color: "#6b7280" } }, rows.length + "回" + (compact && !showAll && rows.length > 6 ? "（直近6回）" : ""))),
     (insDate || foalDate || stallion) && E("div", { style: { fontSize: 11, color: "#374151", background: "#f9fafb", borderRadius: 6, padding: "6px 10px", marginBottom: 10, lineHeight: 1.6 } },
       foalDate && E("div", null, "出産 " + fmtDate(foalDate)),
@@ -13789,9 +13822,11 @@ function BreedingChartSummary({ findings, insDate, foalDate, bStatus, stallion, 
       const procs = (f.procedures || []).map(procName).filter(Boolean);
       const ov = ovary(f), ut = uterus(f);
       const isLatest = k === 0 && !compact;   // 降順なので先頭が最新
-      return E("div", { key: i, style: { borderLeft: "3px solid " + (f.insem ? "#ec4899" : f.concep ? "#7c3aed" : f.notConcep ? "#ef4444" : isLatest ? "#22c55e" : "#e5e7eb"), padding: "6px 0 6px 10px", marginBottom: 8, background: isLatest ? "#f0fdf4" : "transparent", borderRadius: "0 6px 6px 0" } },
+      const isAct = onPick && i === activeIndex;
+      return E("div", { key: i, className: onPick ? "bc-item" : undefined, onClick: onPick ? () => onPick(i) : undefined, title: onPick ? "押すと左でこの回を開きます" : undefined, style: { borderLeft: "3px solid " + (isAct ? "#0f766e" : f.insem ? "#ec4899" : f.concep ? "#7c3aed" : f.notConcep ? "#ef4444" : isLatest ? "#22c55e" : "#e5e7eb"), padding: "6px 6px 6px 10px", marginBottom: 8, cursor: onPick ? "pointer" : "default", background: isAct ? "#ccfbf1" : isLatest ? "#f0fdf4" : "transparent", borderRadius: "0 6px 6px 0" } },
         E("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 2 } },
-          E("span", { style: { fontSize: 13, fontWeight: 700, color: "#111827", fontVariantNumeric: "tabular-nums" } }, fmtDate(f.date)),
+          E("span", { style: { fontSize: compact ? 13 : 15, fontWeight: 700, color: "#111827", fontVariantNumeric: "tabular-nums" } }, fmtDate(f.date)),
+          onPick && i === activeIndex ? E("span", { style: { fontSize: 11, fontWeight: 700, color: "#fff", background: "#0f766e", borderRadius: 4, padding: "1px 6px" } }, "✏️ 編集中") : null,
           tags.map(([t, c]) => E("span", { key: t, style: { fontSize: 11, fontWeight: 600, color: c } }, t))),
         procs.length > 0 && line("処置", procs.join("・")),
         ov && line("卵巣", ov, "#1d4ed8"),
