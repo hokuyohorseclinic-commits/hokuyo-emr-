@@ -91,6 +91,10 @@ body.sb-open .sb-backdrop{display:block;position:fixed;inset:0;background:rgba(0
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="北洋HC">
+<script>
+// 2026-12-13 院長指示: 診療メモ画面（URL末尾 #memo）をiPhoneのホーム画面に「診療メモ」として置けるように（開くと診療メモ画面から始まる）
+if (location.hash === "#memo") { try { document.querySelector('link[rel="manifest"]').setAttribute("href", "memo-manifest.json"); var _t = document.querySelector('meta[name="apple-mobile-web-app-title"]'); if (_t) _t.setAttribute("content", "診療メモ"); document.title = "診療メモ"; } catch (e) {} }
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 </head>
 <body>
@@ -16485,7 +16489,7 @@ function App() {
         /*#__PURE__*/React.createElement("button", {className: "btn btn-sm btn-secondary", onClick: () => { location.hash = ""; setMemoMode(false); }}, "通常画面")),
       /*#__PURE__*/React.createElement(MemoInbox, {memos: memos, onUpdate: setMemos, cases: cases, horses: horses, phone: true}),
       React.createElement(MemoTodoQuick, {todos: todos, onUpdate: setTodos, horses: horses, currentVet: currentVet, calCfg: calCfg}),
-      /*#__PURE__*/React.createElement("div", {style: {fontSize: 11, color: "#6b7280", marginTop: 10, lineHeight: 1.6}}, "この画面をホーム画面に追加しておくと、牧場でそのまま開けます（Safariの共有 → ホーム画面に追加）。メモは事務所のパソコン・iPadにも同期されます。"));
+      /*#__PURE__*/React.createElement("div", {style: {fontSize: 11, color: "#6b7280", marginTop: 10, lineHeight: 1.6}}, "この画面をホーム画面に追加しておくと、「診療メモ」のアイコンからこの画面を直接開けます（Safariの共有 → ホーム画面に追加）。初めて開いたときは一度ログインしてください。メモとToDoは事務所のパソコン・iPadにも同期されます。"));
   }
   return /*#__PURE__*/React.createElement("div", {
     style: {
