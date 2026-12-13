@@ -2872,26 +2872,133 @@ function DrugModal({ drug, onSave, onClose }) {
 var WX_CODE = {0:["☀️","快晴"],1:["🌤","晴れ"],2:["⛅","晴れ時々くもり"],3:["☁️","くもり"],45:["🌫","霧"],48:["🌫","霧氷"],51:["🌦","弱い霧雨"],53:["🌦","霧雨"],55:["🌧","強い霧雨"],56:["🌧","着氷性の霧雨"],57:["🌧","着氷性の霧雨"],61:["🌧","弱い雨"],63:["🌧","雨"],65:["🌧","強い雨"],66:["🌧","着氷性の雨"],67:["🌧","着氷性の雨"],71:["🌨","弱い雪"],73:["🌨","雪"],75:["❄️","強い雪"],77:["🌨","霧雪"],80:["🌦","にわか雨"],81:["🌧","にわか雨"],82:["⛈","激しいにわか雨"],85:["🌨","にわか雪"],86:["❄️","強いにわか雪"],95:["⛈","雷雨"],96:["⛈","雷雨（ひょう）"],99:["⛈","雷雨（ひょう）"]};
 function wxOf(code) { return WX_CODE[code] || ["・", "—"]; }
 function windDirJa(deg) { if (deg == null) return ""; return ["北","北東","東","南東","南","南西","西","北西"][Math.round(deg / 45) % 8]; }
+// ═══ 2026-12-13 院長指示: 天気を記録して残す（実績と予報）。気温で繁殖の受胎率が変わるので後から見比べられるように ═══
+// Firestore の weather コレクションに1日＝1文書（文書名＝日付）。tmax/tmin/code/precip＝実績、fc.{予報した日}＝その日の予報
+function wxSaveDaily(d, today) {
+  if (typeof firebaseDB === "undefined" || !firebaseDB || !d || !d.time) return;
+  var key = "wxSaved:" + today; try { if (localStorage.getItem(key)) return; } catch (e) {}
+  var batch = firebaseDB.batch(), now = new Date().toISOString();
+  d.time.forEach(function (ds, i) {
+    var v = { tmax: d.temperature_2m_max[i], tmin: d.temperature_2m_min[i], code: d.weather_code[i], precip: d.precipitation_sum ? d.precipitation_sum[i] : null };
+    var ref = firebaseDB.collection("weather").doc(ds);
+    if (ds < today) batch.set(ref, Object.assign({ date: ds, src: "実績", updatedAt: now }, v), { merge: true });
+    else { var fc = {}; fc[today] = Object.assign({}, v, { pp: d.precipitation_probability_max ? d.precipitation_probability_max[i] : null }); batch.set(ref, { date: ds, fc: fc, updatedAt: now }, { merge: true }); }
+  });
+  batch.commit().then(function () { try { localStorage.setItem(key, "1"); } catch (e) {} }).catch(function () {});
+}
+function wxAddDays(ds, n) { var d = new Date(ds + "T00:00:00"); d.setDate(d.getDate() + n); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+function WeatherLog(props) {
+  var E = React.createElement;
+  var today = todayJST(), y = Number(today.slice(0, 4));
+  var R0 = React.useState("30"), range = R0[0], setRange = R0[1];
+  var R1 = React.useState(null), rows = R1[0], setRows = R1[1];
+  var R2 = React.useState(""), msg = R2[0], setMsg = R2[1];
+  var span = function () {
+    if (range === "year") return [y + "-01-01", wxAddDays(today, 7)];
+    if (range === "last") return [(y - 1) + "-01-01", (y - 1) + "-12-31"];
+    return [wxAddDays(today, -Number(range)), wxAddDays(today, 7)];
+  };
+  var load = function () {
+    if (typeof firebaseDB === "undefined" || !firebaseDB) { setMsg("クラウドに接続していません"); return; }
+    var sp = span(); setRows(null);
+    firebaseDB.collection("weather").where("date", ">=", sp[0]).where("date", "<=", sp[1]).get()
+      .then(function (q) { var a = []; q.forEach(function (d) { a.push(d.data()); }); a.sort(function (p, r) { return p.date.localeCompare(r.date); }); setRows(a); })
+      .catch(function (e) { setMsg("読み込めませんでした（" + (e.code || e.message) + "）"); setRows([]); });
+  };
+  React.useEffect(load, [range]);
+  // 予報しか無い日は一番新しい予報を出す
+  var view = function (r) {
+    if (r.tmax != null) return { tmax: r.tmax, tmin: r.tmin, code: r.code, precip: r.precip, kind: r.src || "実績" };
+    var ks = Object.keys(r.fc || {}).sort(); if (!ks.length) return null;
+    var f = r.fc[ks[ks.length - 1]]; return { tmax: f.tmax, tmin: f.tmin, code: f.code, precip: f.precip, pp: f.pp, kind: "予報（" + Number(ks[ks.length - 1].slice(5, 7)) + "/" + Number(ks[ks.length - 1].slice(8)) + "時点）" };
+  };
+  var backfill = function () {
+    var sp = span(), end = sp[1] > wxAddDays(today, -6) ? wxAddDays(today, -6) : sp[1];   // 過去データは数日遅れで確定する
+    if (end < sp[0]) { setMsg("この期間は過去データの取り込み対象外です"); return; }
+    setMsg("過去の気温を取り込み中…");
+    fetch("https://archive-api.open-meteo.com/v1/archive?latitude=42.336&longitude=142.365&start_date=" + sp[0] + "&end_date=" + end + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=Asia%2FTokyo")
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function (j) {
+        var have = {}; (rows || []).forEach(function (r) { if (r.tmax != null) have[r.date] = 1; });
+        var d = j.daily || {}, list = [];
+        (d.time || []).forEach(function (ds, i) { if (!have[ds] && d.temperature_2m_max[i] != null) list.push({ date: ds, tmax: d.temperature_2m_max[i], tmin: d.temperature_2m_min[i], code: d.weather_code[i], precip: d.precipitation_sum[i], src: "過去データ", updatedAt: new Date().toISOString() }); });
+        var jobs = [];
+        for (var k = 0; k < list.length; k += 400) { var b = firebaseDB.batch(); list.slice(k, k + 400).forEach(function (v) { b.set(firebaseDB.collection("weather").doc(v.date), v, { merge: true }); }); jobs.push(b.commit()); }
+        return Promise.all(jobs).then(function () { setMsg(list.length + "日分を取り込みました"); load(); });
+      })
+      .catch(function (e) { setMsg("取り込めませんでした（" + e.message + "）"); });
+  };
+  var csv = function () {
+    var lines = ["日付,天気,最高気温,最低気温,降水量mm,種類"];
+    (rows || []).forEach(function (r) { var v = view(r); if (v) lines.push([r.date, wxOf(v.code)[1], v.tmax, v.tmin, v.precip == null ? "" : v.precip, v.kind].join(",")); });
+    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["﻿" + lines.join("\n")], { type: "text/csv" })); a.download = "新ひだか町の天気_" + span()[0] + "_" + span()[1] + ".csv"; a.click();
+  };
+  var data = (rows || []).map(function (r) { return { r: r, v: view(r) }; }).filter(function (x) { return x.v && x.v.tmax != null; });
+  var W = 760, H = 180, L = 30, Rr = 10, T = 12, B = 22;
+  var all = []; data.forEach(function (x) { all.push(x.v.tmax, x.v.tmin); });
+  var mn = all.length ? Math.floor(Math.min.apply(null, all)) - 1 : 0, mx = all.length ? Math.ceil(Math.max.apply(null, all)) + 1 : 10;
+  var X = function (i) { return data.length < 2 ? L + (W - L - Rr) / 2 : L + (W - L - Rr) * i / (data.length - 1); };
+  var Y = function (v) { return T + (H - T - B) * (1 - (v - mn) / ((mx - mn) || 1)); };
+  var line = function (k, col) { return E("polyline", { points: data.map(function (x, i) { return X(i) + "," + Y(x.v[k]); }).join(" "), fill: "none", stroke: col, strokeWidth: 1.8 }); };
+  var ticks = []; for (var t = Math.ceil(mn / 5) * 5; t <= mx; t += 5) ticks.push(t);
+  var rb = function (v, t) { return E("button", { key: v, className: "btn btn-sm " + (range === v ? "btn-primary" : "btn-secondary"), style: { fontSize: 11 }, onClick: function () { setRange(v); } }, t); };
+  var wk = ["日", "月", "火", "水", "木", "金", "土"];
+  return E("div", { onClick: props.onClose, style: { position: "fixed", inset: 0, background: "rgba(0,0,0,.45)", zIndex: 9000, overflowY: "auto", padding: "16px 8px" } },
+    E("div", { onClick: function (e) { e.stopPropagation(); }, style: { background: "#fff", maxWidth: 860, margin: "0 auto", borderRadius: 12, padding: 18 } },
+      E("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 10 } },
+        E("div", { style: { fontWeight: 800, fontSize: 16, color: "#1B4F8A", marginRight: 8 } }, "📈 新ひだか町の天気の記録"),
+        rb("30", "30日"), rb("90", "90日"), rb("year", y + "年"), rb("last", (y - 1) + "年"),
+        E("span", { style: { flex: 1 } }),
+        E("button", { className: "btn btn-sm btn-secondary", style: { fontSize: 11 }, onClick: backfill, title: "記録を始める前の日の気温を、過去の観測データから取り込みます" }, "過去の気温を取り込む"),
+        E("button", { className: "btn btn-sm btn-secondary", style: { fontSize: 11 }, onClick: csv }, "CSVで保存"),
+        E("button", { className: "btn btn-sm btn-secondary", style: { fontSize: 11 }, onClick: props.onClose }, "閉じる")),
+      msg ? E("div", { style: { fontSize: 12, color: "#b45309", marginBottom: 6 } }, msg) : null,
+      rows === null ? E("div", { style: { fontSize: 12, color: "#9ca3af" } }, "読み込み中…")
+      : data.length === 0 ? E("div", { style: { fontSize: 13, color: "#6b7280", padding: 10 } }, "この期間の記録はまだありません。ダッシュボードを開くたびに、その日の天気と予報が自動で残ります。前の分は「過去の気温を取り込む」で入れられます。")
+      : E("div", null,
+          E("svg", { width: "100%", viewBox: "0 0 " + W + " " + H, style: { background: "#fafafa", borderRadius: 8, marginBottom: 8 } },
+            ticks.map(function (t) { return E("g", { key: t }, E("line", { x1: L, x2: W - Rr, y1: Y(t), y2: Y(t), stroke: t === 0 ? "#9ca3af" : "#e5e7eb" }), E("text", { x: L - 4, y: Y(t) + 3, fontSize: 9, fill: "#6b7280", textAnchor: "end" }, t + "°")); }),
+            line("tmax", "#dc2626"), line("tmin", "#2563eb"),
+            data.map(function (x, i) { return x.r.date === today ? E("line", { key: "t", x1: X(i), x2: X(i), y1: T, y2: H - B, stroke: "#f59e0b", strokeDasharray: "3 3" }) : null; }),
+            [0, Math.floor((data.length - 1) / 2), data.length - 1].filter(function (v, i, a) { return a.indexOf(v) === i; }).map(function (i) { return E("text", { key: "d" + i, x: X(i), y: H - 6, fontSize: 10, fill: "#6b7280", textAnchor: "middle" }, data[i].r.date.slice(5).replace("-", "/")); })),
+          E("div", { style: { fontSize: 11, color: "#6b7280", marginBottom: 6 } }, E("span", { style: { color: "#dc2626", fontWeight: 700 } }, "━ 最高"), "　", E("span", { style: { color: "#2563eb", fontWeight: 700 } }, "━ 最低"), "　（点線＝今日。右側は予報）"),
+          E("div", { style: { maxHeight: 360, overflowY: "auto" } }, E("table", { style: { width: "100%", fontSize: 12, borderCollapse: "collapse" } },
+            E("thead", null, E("tr", null, ["日付", "天気", "最高", "最低", "降水", "種類"].map(function (h) { return E("th", { key: h, style: { textAlign: h === "日付" || h === "天気" || h === "種類" ? "left" : "right", padding: "4px 6px", borderBottom: "1px solid #d1d5db", background: "#f9fafb", position: "sticky", top: 0 } }, h); }))),
+            E("tbody", null, data.slice().reverse().map(function (x) {
+              var d0 = new Date(x.r.date + "T00:00:00"), fut = x.r.date >= today && x.r.tmax == null;
+              return E("tr", { key: x.r.date, style: { color: fut ? "#6b7280" : "#111827", background: x.r.date === today ? "#fffbeb" : "transparent" } },
+                E("td", { style: { padding: "3px 6px", borderBottom: "1px solid #f3f4f6" } }, x.r.date.replace(/-/g, "/") + "（" + wk[d0.getDay()] + "）"),
+                E("td", { style: { padding: "3px 6px", borderBottom: "1px solid #f3f4f6" } }, wxOf(x.v.code)[0] + " " + wxOf(x.v.code)[1]),
+                E("td", { style: { padding: "3px 6px", borderBottom: "1px solid #f3f4f6", textAlign: "right", color: "#dc2626", fontWeight: 700 } }, Math.round(x.v.tmax * 10) / 10 + "℃"),
+                E("td", { style: { padding: "3px 6px", borderBottom: "1px solid #f3f4f6", textAlign: "right", color: "#2563eb", fontWeight: 700 } }, Math.round(x.v.tmin * 10) / 10 + "℃"),
+                E("td", { style: { padding: "3px 6px", borderBottom: "1px solid #f3f4f6", textAlign: "right" } }, x.v.precip != null ? x.v.precip + "mm" : (x.v.pp != null ? x.v.pp + "%" : "")),
+                E("td", { style: { padding: "3px 6px", borderBottom: "1px solid #f3f4f6", fontSize: 11, color: "#6b7280" } }, x.v.kind));
+            })))))));
+}
 function WeatherCard() {
   var E = React.createElement;
   var st = React.useState(null), wx = st[0], setWx = st[1];
   var er = React.useState(""), err = er[0], setErr = er[1];
   var load = function () {
     setErr("");
-    fetch("https://api.open-meteo.com/v1/forecast?latitude=42.336&longitude=142.365&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=Asia%2FTokyo&forecast_days=5&wind_speed_unit=ms")
+    fetch("https://api.open-meteo.com/v1/forecast?latitude=42.336&longitude=142.365&current=temperature_2m,weather_code,wind_speed_10m,wind_direction_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum&timezone=Asia%2FTokyo&past_days=3&forecast_days=7&wind_speed_unit=ms")
       .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-      .then(function (j) { setWx(j); })
+      .then(function (j) { setWx(j); wxSaveDaily(j.daily, todayJST()); })
       .catch(function () { setErr("天気を取得できませんでした"); });
   };
   React.useEffect(function () { load(); var t = setInterval(load, 30 * 60 * 1000); return function () { clearInterval(t); }; }, []);
   var cur = wx && wx.current, d = wx && wx.daily;
-  var days = [];
-  if (d && d.time) for (var i = 0; i < d.time.length; i++) days.push(i);
+  var lg = React.useState(false), showLog = lg[0], setShowLog = lg[1];
+  var days = [], t0 = todayJST();
+  if (d && d.time) for (var i = 0; i < d.time.length; i++) if (d.time[i] >= t0 && days.length < 5) days.push(i);
   var wk = ["日","月","火","水","木","金","土"];
   return E("div", { className: "card", style: { padding: 14, flex: "1 1 300px", minWidth: 0 } },
     E("div", { style: { display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 } },
       E("div", { style: { fontWeight: 700, fontSize: 14, color: "#1B4F8A" } }, "🌤 新ひだか町の天気"),
-      E("button", { className: "btn btn-sm btn-secondary", onClick: load, style: { fontSize: 11 } }, "更新")),
+      E("div", { style: { display: "flex", gap: 6 } },
+        E("button", { className: "btn btn-sm btn-secondary", onClick: function () { setShowLog(true); }, style: { fontSize: 11 }, title: "毎日の天気と予報の記録" }, "📈 記録"),
+        E("button", { className: "btn btn-sm btn-secondary", onClick: load, style: { fontSize: 11 } }, "更新"))),
+    showLog ? E(WeatherLog, { onClose: function () { setShowLog(false); } }) : null,
     err ? E("div", { style: { fontSize: 12, color: "#b45309" } }, err)
     : !cur ? E("div", { style: { fontSize: 12, color: "#9ca3af" } }, "読み込み中…")
     : E("div", null,
@@ -2903,8 +3010,8 @@ function WeatherCard() {
         E("div", { style: { display: "flex", gap: 4 } }, days.map(function (i) {
           var dt = new Date(d.time[i] + "T00:00:00+09:00");
           var p = d.precipitation_probability_max ? d.precipitation_probability_max[i] : null;
-          return E("div", { key: i, style: { flex: 1, textAlign: "center", background: i === 0 ? "#eef6f6" : "#f9fafb", borderRadius: 8, padding: "6px 2px", minWidth: 0 } },
-            E("div", { style: { fontSize: 11, fontWeight: 700, color: "#6b7280" } }, i === 0 ? "今日" : (dt.getMonth() + 1) + "/" + dt.getDate() + "(" + wk[dt.getDay()] + ")"),
+          return E("div", { key: i, style: { flex: 1, textAlign: "center", background: d.time[i] === t0 ? "#eef6f6" : "#f9fafb", borderRadius: 8, padding: "6px 2px", minWidth: 0 } },
+            E("div", { style: { fontSize: 11, fontWeight: 700, color: "#6b7280" } }, d.time[i] === t0 ? "今日" : (dt.getMonth() + 1) + "/" + dt.getDate() + "(" + wk[dt.getDay()] + ")"),
             E("div", { style: { fontSize: 20, lineHeight: 1.3 } }, wxOf(d.weather_code[i])[0]),
             E("div", { style: { fontSize: 12, fontWeight: 700 } }, E("span", { style: { color: "#dc2626" } }, Math.round(d.temperature_2m_max[i])), " / ", E("span", { style: { color: "#2563eb" } }, Math.round(d.temperature_2m_min[i]))),
             E("div", { style: { fontSize: 10, color: "#6b7280" } }, p == null ? "" : "降水 " + p + "%"));
@@ -3026,6 +3133,15 @@ function parseQuick(text, todayS) {
   if (!out.start && !out.allDay) out.allDay = true;
   return out;
 }
+// 2026-12-13 院長指示: 予定に「誰の予定か」（佐藤・關・クリニック）と保険診断の印を付ける。タイトルの先頭に【佐藤】【關】【クリニック】、保険診断は🛡
+var CAL_WHO = [["佐藤", "佐", "#0f766e"], ["關", "關", "#c2410c"], ["クリニック", "共", "#6b7280"]];
+function calWhoOf(t) { var m = /^【(佐藤|關|関|クリニック)】\s*/.exec(t || ""); if (!m) return null; var k = m[1] === "関" ? "關" : m[1]; var w = CAL_WHO.find(function (x) { return x[0] === k; }); return { who: k, short: w[1], color: w[2], rest: (t || "").slice(m[0].length) }; }
+function calIsIns(t) { return /🛡|保険/.test(t || ""); }
+function calBadge(t, small) {
+  var w = calWhoOf(t); if (!w) return null;
+  return React.createElement("span", { style: { display: "inline-block", background: w.color, color: "#fff", borderRadius: 3, padding: small ? "0 3px" : "0 5px", marginRight: 3, fontSize: small ? 9 : 11, fontWeight: 800, lineHeight: small ? "13px" : "16px" } }, w.short);
+}
+function calRest(t) { var w = calWhoOf(t); return w ? w.rest : (t || ""); }
 function CalendarCard(props) {
   var E = React.createElement;
   var cfg = props.cfg || {};
@@ -3038,7 +3154,7 @@ function CalendarCard(props) {
   var G2 = React.useState(false), busy = G2[0], setBusy = G2[1];
   var H2 = React.useState(false), more = H2[0], setMore = H2[1];
   var I2 = React.useState(""), quick = I2[0], setQuick = I2[1];
-  var J2 = React.useState({ t: "", st: "09:00", et: "10:00", all: false, cal: 0, ed: "", loc: "", desc: "", rep: "none", cnt: 4 }), form = J2[0], setForm = J2[1];
+  var J2 = React.useState({ t: "", st: "09:00", et: "10:00", all: false, cal: 0, ed: "", loc: "", desc: "", rep: "none", cnt: 4, who: props.currentVet === "關" || props.currentVet === "関" ? "關" : "佐藤", farm: "", ins: false }), form = J2[0], setForm = J2[1];
   var up = function (k, v) { var o = {}; o[k] = v; setForm(Object.assign({}, form, o)); };
 
   var cells = [], label = "";
@@ -3088,12 +3204,17 @@ function CalendarCard(props) {
     send({ action: "add", cal: form.cal, title: q.title, date: q.date, allDay: q.allDay, start: q.start, end: q.end }, "")
       .then(function () { setQuick(""); setSel(q.date); });
   };
+  var buildTitle = function () {
+    var core = [form.farm, (form.t || "").trim()].filter(Boolean).join(" ");
+    if (form.ins && core.indexOf("保険") < 0) core = (core ? core + " " : "") + "保険診断";
+    return ((form.who ? "【" + form.who + "】" : "") + (form.ins ? "🛡" : "") + core).trim();
+  };
   var add = function () {
-    var t = (form.t || "").trim();
-    if (!t) { setErr("予定名を入れてください"); return; }
+    if (!(form.t || "").trim() && !form.farm && !form.ins) { setErr("予定の内容か牧場を入れてください"); return; }
+    var t = buildTitle();
     send({ action: "add", cal: form.cal, title: t, date: sel, endDate: form.ed || sel, allDay: !!form.all, start: form.st, end: form.et,
       loc: form.loc, desc: form.desc, repeat: { type: form.rep, count: Number(form.cnt) || 1 } })
-      .then(function () { setForm(Object.assign({}, form, { t: "", loc: "", desc: "", ed: "", rep: "none" })); });
+      .then(function () { setForm(Object.assign({}, form, { t: "", loc: "", desc: "", ed: "", rep: "none", farm: "", ins: false })); });
   };
   var del = function (ev) {
     if (!window.confirm("「" + ev.t + "」を削除しますか？\nGoogleカレンダーからも消えます。")) return;
@@ -3119,7 +3240,9 @@ function CalendarCard(props) {
       E("button", { className: "btn btn-sm btn-secondary", onClick: function () { move(1); } }, "▶"),
       E("button", { className: "btn btn-sm btn-secondary", style: { fontSize: 11 }, onClick: function () { setAnchor(today); setSel(today); } }, "今日"),
       E("button", { className: "btn btn-sm btn-secondary", style: { fontSize: 11 }, onClick: load }, "更新"),
-      E("div", { style: { display: "flex", gap: 8, fontSize: 11, color: "#6b7280", alignItems: "center" } }, [["午前", "#D5F2F0", "#20A6A2"], ["午後", "#1B4F8A"], ["終日", "#C8504B"]].map(function (p) { return E("span", { key: p[0], style: { display: "inline-flex", alignItems: "center", gap: 3 } }, E("span", { style: { width: 10, height: 10, borderRadius: 2, background: p[1], border: "1px solid " + (p[2] || p[1]) } }), p[0]); })),
+      E("div", { style: { display: "flex", gap: 8, fontSize: 11, color: "#6b7280", alignItems: "center" } }, [["午前", "#D5F2F0", "#20A6A2"], ["午後", "#1B4F8A"], ["終日", "#C8504B"]].map(function (p) { return E("span", { key: p[0], style: { display: "inline-flex", alignItems: "center", gap: 3 } }, E("span", { style: { width: 10, height: 10, borderRadius: 2, background: p[1], border: "1px solid " + (p[2] || p[1]) } }), p[0]); }),
+        CAL_WHO.map(function (w) { return E("span", { key: w[0], style: { display: "inline-flex", alignItems: "center", gap: 2 } }, E("span", { style: { background: w[2], color: "#fff", borderRadius: 3, padding: "0 4px", fontSize: 10, fontWeight: 800 } }, w[1]), w[0]); }),
+        E("span", { style: { display: "inline-flex", alignItems: "center", gap: 2 } }, E("span", { style: { width: 10, height: 10, borderRadius: 2, border: "2px solid #eab308" } }), "🛡保険診断")),
       err ? E("div", { style: { fontSize: 12, color: "#b45309" } }, err) : null),
     E("div", { style: { display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 2 } },
       wk.map(function (w, i) { return E("div", { key: "w" + i, style: { textAlign: "center", fontSize: 11, fontWeight: 700, padding: "2px 0", color: i === 0 ? "#dc2626" : i === 6 ? "#2563eb" : "#6b7280" } }, w); }),
@@ -3130,7 +3253,7 @@ function CalendarCard(props) {
           style: { minHeight: cellH, padding: 3, borderRadius: 6, cursor: "pointer", background: isS ? "#e0f2f1" : isT ? "#fffbeb" : "#f9fafb", border: isS ? "2px solid #20A6A2" : isT ? "1px solid #fcd34d" : "1px solid #f3f4f6", overflow: "hidden" } },
           E("div", { style: { fontSize: 11, fontWeight: 700, color: i % 7 === 0 ? "#dc2626" : i % 7 === 6 ? "#2563eb" : "#374151" } }, Number(ds.slice(8))),
           list.slice(0, maxEv).map(function (x, j) {
-            return E("div", { key: j, title: x.t, style: { fontSize: 10, lineHeight: 1.35, color: calEvText(x), background: calEvColor(x), border: "1px solid " + calEvDot(x), borderLeft: x.c ? "4px solid #111827" : "1px solid " + calEvDot(x), fontWeight: 600, borderRadius: 3, padding: "1px 3px", marginTop: 1, whiteSpace: mode === "month" ? "nowrap" : "normal", overflow: "hidden", textOverflow: "ellipsis", wordBreak: "break-word" } }, (x.a ? "" : x.st + " ") + x.t);
+            return E("div", { key: j, title: x.t, style: { fontSize: 10, lineHeight: 1.35, color: calEvText(x), background: calEvColor(x), border: "1px solid " + calEvDot(x), borderLeft: x.c ? "4px solid #111827" : "1px solid " + calEvDot(x), boxShadow: calIsIns(x.t) ? "inset 0 0 0 2px #eab308" : "none", fontWeight: 600, borderRadius: 3, padding: "1px 3px", marginTop: 1, whiteSpace: mode === "month" ? "nowrap" : "normal", overflow: "hidden", textOverflow: "ellipsis", wordBreak: "break-word" } }, calBadge(x.t, true), (x.a ? "" : x.st + " ") + calRest(x.t));
           }),
           list.length > maxEv ? E("div", { style: { fontSize: 10, color: "#6b7280", paddingLeft: 2 } }, "他" + (list.length - maxEv) + "件") : null);
       })),
@@ -3146,24 +3269,36 @@ function CalendarCard(props) {
             return E("div", { key: j, style: { display: "flex", alignItems: "center", gap: 8, padding: "4px 2px", borderBottom: "1px solid #f9fafb" } },
               E("span", { style: { width: 8, height: 8, borderRadius: 4, background: calEvDot(x), flexShrink: 0 } }),
               E("span", { style: { fontSize: 12, color: "#6b7280", width: 86, flexShrink: 0 } }, x.a ? "終日" : x.st + "–" + x.et),
-              E("span", { style: { fontSize: 13, flex: 1, minWidth: 0, wordBreak: "break-word" } }, x.t, x.l ? E("span", { style: { fontSize: 11, color: "#6b7280" } }, "　📍" + x.l) : null),
+              E("span", { style: { fontSize: 13, flex: 1, minWidth: 0, wordBreak: "break-word", background: calIsIns(x.t) ? "#fef9c3" : "transparent", borderRadius: 4, padding: calIsIns(x.t) ? "0 4px" : 0 } }, calBadge(x.t), calRest(x.t), x.l ? E("span", { style: { fontSize: 11, color: "#6b7280" } }, "　📍" + x.l) : null),
               E("button", { onClick: function () { del(x); }, disabled: busy, title: "削除", style: { border: "none", background: "none", color: "#9ca3af", fontSize: 16, cursor: "pointer", padding: "0 4px", flexShrink: 0 } }, "×"));
           })),
-      E("div", { style: { display: "flex", gap: 4, flexWrap: "wrap", marginBottom: 6 } },
-        (props.farmNames || []).concat(CAL_PROCS).map(chip)),
-      E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" } },
-        E("input", { className: "inp-sm", value: form.t, placeholder: "予定名（上のボタンでも入ります）", style: Object.assign({ flex: "2 1 200px", minWidth: 0 }, inp),
-          onChange: function (e) { up("t", e.target.value); },
-          onKeyDown: function (e) { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); add(); } } }),
-        E("label", { style: { fontSize: 12, display: "flex", alignItems: "center", gap: 4 } },
-          E("input", { type: "checkbox", checked: !!form.all, onChange: function (e) { up("all", e.target.checked); }, style: { width: 16, height: 16 } }), "終日"),
-        form.all ? null : E("input", { className: "inp-sm", type: "time", value: form.st, style: Object.assign({ width: 104 }, inp), onChange: function (e) { up("st", e.target.value); } }),
-        form.all ? null : E("span", { style: { fontSize: 12, color: "#6b7280" } }, "–"),
-        form.all ? null : E("input", { className: "inp-sm", type: "time", value: form.et, style: Object.assign({ width: 104 }, inp), onChange: function (e) { up("et", e.target.value); } }),
-        E("select", { className: "inp-sm", value: form.cal, style: Object.assign({ width: 120 }, inp), onChange: function (e) { up("cal", Number(e.target.value)); } },
-          E("option", { value: 0 }, "クリニック"), E("option", { value: 1 }, "もう1つ")),
-        E("button", { className: "btn btn-sm btn-secondary", style: { fontSize: 11 }, onClick: function () { setMore(!more); } }, more ? "詳細を隠す" : "詳細"),
-        E("button", { className: "btn btn-sm btn-primary", onClick: add, disabled: busy }, busy ? "…" : "追加")),
+      (function () {
+        var seg = function (on, label, onClick, col) { return E("button", { key: label, onClick: onClick, style: { fontSize: 12, padding: "5px 12px", borderRadius: 8, border: "1px solid " + (on ? (col || "#1B4F8A") : "#d1d5db"), background: on ? (col || "#1B4F8A") : "#fff", color: on ? "#fff" : "#374151", fontWeight: on ? 700 : 400, cursor: "pointer", minHeight: 34 } }, label); };
+        var lab = function (t) { return E("span", { style: { fontSize: 11, color: "#6b7280", width: 44, flexShrink: 0 } }, t); };
+        var row = function (k, kids) { return E("div", { key: k, style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 6 } }, kids); };
+        var farmsAll = props.farmsByUse || [];
+        return E("div", { style: { background: "#f8fafc", border: "1px solid #e5e7eb", borderRadius: 10, padding: 10 } },
+          row("k", [lab("種類"), seg(!form.all, "🕘 時間の予定", function () { up("all", false); }), seg(!!form.all, "📆 終日の予定", function () { up("all", true); }, "#C8504B"),
+            form.all ? null : E("input", { key: "st", className: "inp-sm", type: "time", value: form.st, style: Object.assign({ width: 104 }, inp), onChange: function (e) { up("st", e.target.value); } }),
+            form.all ? null : E("span", { key: "sep", style: { fontSize: 12, color: "#6b7280" } }, "–"),
+            form.all ? null : E("input", { key: "et", className: "inp-sm", type: "time", value: form.et, style: Object.assign({ width: 104 }, inp), onChange: function (e) { up("et", e.target.value); } })]),
+          row("w", [lab("誰の")].concat(CAL_WHO.map(function (w) { return seg(form.who === w[0], w[0], function () { up("who", w[0]); }, w[2]); })).concat([
+            E("label", { key: "ins", style: { marginLeft: 8, fontSize: 12, display: "inline-flex", alignItems: "center", gap: 4, padding: "4px 10px", borderRadius: 8, border: "2px solid " + (form.ins ? "#eab308" : "#e5e7eb"), background: form.ins ? "#fef9c3" : "#fff", cursor: "pointer", fontWeight: form.ins ? 700 : 400 } },
+              E("input", { type: "checkbox", checked: !!form.ins, onChange: function (e) { up("ins", e.target.checked); }, style: { width: 16, height: 16 } }), "🛡 保険診断")])),
+          row("f", [lab("牧場"),
+            E("select", { key: "fs", className: "inp-sm", value: form.farm, style: Object.assign({ flex: "0 1 220px", minWidth: 140 }, inp), onChange: function (e) { up("farm", e.target.value); } },
+              E("option", { value: "" }, "（牧場なし・よく行く順）"), farmsAll.map(function (n) { return E("option", { key: n, value: n }, n); }))].concat((props.farmNames || []).slice(0, 8).map(function (n) { return seg(form.farm === n, n, function () { up("farm", form.farm === n ? "" : n); }); }))),
+          row("p", [lab("内容")].concat(CAL_PROCS.map(chip))),
+          row("t", [
+            E("input", { key: "t", className: "inp-sm", value: form.t, placeholder: "内容（上のボタンでも入ります）", style: Object.assign({ flex: "2 1 200px", minWidth: 0 }, inp),
+              onChange: function (e) { up("t", e.target.value); },
+              onKeyDown: function (e) { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); add(); } } }),
+            E("select", { key: "cal", className: "inp-sm", value: form.cal, title: "入れるGoogleカレンダー", style: Object.assign({ width: 120 }, inp), onChange: function (e) { up("cal", Number(e.target.value)); } },
+              E("option", { value: 0 }, "カレンダー1"), E("option", { value: 1 }, "カレンダー2")),
+            E("button", { key: "more", className: "btn btn-sm btn-secondary", style: { fontSize: 11 }, onClick: function () { setMore(!more); } }, more ? "詳細を隠す" : "詳細"),
+            E("button", { key: "add", className: "btn btn-sm btn-primary", onClick: add, disabled: busy }, busy ? "…" : "追加")]),
+          E("div", { style: { fontSize: 11, color: "#6b7280" } }, "登録される予定名：", E("b", { style: { color: "#111827" } }, ((form.t || "").trim() || form.farm || form.ins) ? buildTitle() : "—")));
+      })(),
       more ? E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginTop: 6, padding: 8, background: "#f9fafb", borderRadius: 6 } },
         E("label", { style: { fontSize: 12, color: "#6b7280" } }, "終了日"),
         E("input", { className: "inp-sm", type: "date", value: form.ed, style: Object.assign({ width: 150 }, inp), onChange: function (e) { up("ed", e.target.value); } }),
@@ -3387,7 +3522,7 @@ function HandoverTodoCard(props) {
 }
 function DashExtras(props) {
   return React.createElement(React.Fragment, null,
-    React.createElement(CalendarCard, { cfg: props.calCfg, farmNames: props.farmNames }),
+    React.createElement(CalendarCard, { cfg: props.calCfg, farmNames: props.farmNames, currentVet: props.currentVet, farmsByUse: (function () { var n = {}; (props.cases || []).forEach(function (c) { if (c.farmId) n[c.farmId] = (n[c.farmId] || 0) + 1; }); return (props.farms || []).filter(function (f) { return f && f.name && (f.billingCycle || "") !== "請求なし" || (n[f.id] || 0) > 0; }).sort(function (a, b) { return (n[b.id] || 0) - (n[a.id] || 0) || String(a.name).localeCompare(String(b.name), "ja"); }).map(function (f) { return f.name; }); })() }),
     React.createElement("div", { style: { display: "flex", gap: 16, flexWrap: "wrap", marginBottom: 16, alignItems: "flex-start" } },
       React.createElement(WeatherCard, null),
       React.createElement(HandoverTodoCard, { calCfg: props.calCfg, todos: props.todos, onUpdate: props.onUpdateTodos, cases: props.cases, horses: props.horses, farms: props.farms, currentVet: props.currentVet, onOpenCase: props.onOpenCase, onCloseCase: props.onCloseCase, onPatchCase: props.onPatchCase })));
