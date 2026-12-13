@@ -3174,6 +3174,7 @@ function CalendarCard(props) {
   var K2 = React.useState(null), drag = K2[0], setDrag = K2[1];
   var L2 = React.useState(null), over = L2[0], setOver = L2[1];
   var M2 = React.useState(null), edit = M2[0], setEdit = M2[1];
+  var N2 = React.useState(null), cp = N2[0], setCp = N2[1];   // 継続（コピー）する予定と、コピー先の日
 
   var cells = [], label = "";
   if (mode === "month") {
@@ -3274,7 +3275,7 @@ function CalendarCard(props) {
     return {
       onDragOver: function (e) { if (!drag) return; e.preventDefault(); if (over !== ds) setOver(ds); },
       onDragLeave: function () { if (over === ds) setOver(null); },
-      onDrop: function (e) { e.preventDefault(); var x = drag; setDrag(null); setOver(null); if (x && ds !== x.sd) moveEv(x, ds); }
+      onDrop: function (e) { e.preventDefault(); var x = drag; setDrag(null); setOver(null); if (x && ds !== x.sd) { if (e.altKey || e.ctrlKey || e.metaKey) copyTo(x, [ds]); else moveEv(x, ds); } }
     };
   };
   var openEdit = function (x) {
@@ -3306,6 +3307,50 @@ function CalendarCard(props) {
         E("button", { className: "btn btn-sm btn-secondary", onClick: function () { setEdit(null); } }, "やめる"),
         E("span", { style: { fontSize: 10, color: "#6b7280" } }, "※ Googleカレンダー側で書いたメモ・通知の設定は引き継がれません")));
   };
+  // 2026-12-13 院長指示: 継続治療の予定をほかの日へコピーする（📋で日を選ぶ／間隔と回数で一度に／Ctrl・⌥を押しながらドラッグ）
+  var copyTo = function (x, dates, numbered) {
+    dates = (dates || []).filter(function (d) { return d && d !== x.sd; }).sort().slice(0, 30);
+    if (!dates.length) { setErr("コピーする日をカレンダーで押して選んでください"); return; }
+    var span = Math.max(0, Math.round((cdOf(x.ed || x.sd) - cdOf(x.sd)) / 86400000));
+    var i = 0, ok = 0;
+    var next = function () {
+      if (i >= dates.length) return Promise.resolve();
+      var d = dates[i], tt = numbered ? x.t + " " + (i + 2) + "回目" : x.t; i++;
+      return api({ action: "add", cal: x.c || 0, title: tt, date: d, endDate: cShift(d, span), allDay: !!x.a, start: x.st || "", end: x.et || "", loc: x.l || "" })
+        .then(function () { ok++; return next(); });
+    };
+    setBusy(true); setErr("");
+    next().then(function () { setCp(null); setErr("✓「" + calRest(x.t) + "」を " + dates.map(cMD).join("・") + " に追加しました（" + ok + "件）"); })
+      .catch(function (e) { setErr("追加できませんでした（" + ok + "件まで追加済み・" + e.message + "）"); })
+      .then(function () { setBusy(false); load(); });
+  };
+  var openCopy = function (x) { setEdit(null); setCp({ x: x, dates: [], step: 1, n: 5, num: false }); setErr("📋 コピーする日をカレンダーで押してください（もう一度押すと外れます）"); };
+  var cpPanel = function (x) {
+    var upC = function (o) { setCp(Object.assign({}, cp, o)); };
+    var autoDates = function (step, n) { var a = []; for (var k = 1; k <= n; k++) a.push(cShift(x.sd, step * k)); return a; };
+    var selS = { fontSize: 13, padding: "5px 6px", minHeight: 34, width: 96, flex: "0 0 96px" };
+    var nums = []; for (var k = 1; k <= 14; k++) nums.push(k);
+    return E("div", { style: { background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: 8, padding: 8, margin: "4px 0 8px" } },
+      E("div", { style: { fontSize: 12, fontWeight: 700, color: "#92400e", marginBottom: 6 } }, "📋 継続（コピー）：同じ時刻・同じ内容で、ほかの日にも入れます"),
+      E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 6 } },
+        E("span", { style: { fontSize: 11, color: "#6b7280" } }, cMD(x.sd) + " から"),
+        E("select", { className: "inp-sm", value: cp.step, style: selS, onChange: function (e) { upC({ step: Number(e.target.value) }); } },
+          [[1, "毎日"], [2, "1日おき"], [3, "2日おき"], [7, "毎週"], [14, "2週ごと"]].map(function (o) { return E("option", { key: o[0], value: o[0] }, o[1]); })),
+        E("select", { className: "inp-sm", value: cp.n, style: selS, onChange: function (e) { upC({ n: Number(e.target.value) }); } },
+          nums.map(function (k) { return E("option", { key: k, value: k }, k + "回分"); })),
+        E("button", { className: "btn btn-sm btn-secondary", onClick: function () { upC({ dates: autoDates(cp.step, cp.n) }); } }, "この間隔で日を選ぶ"),
+        E("span", { style: { fontSize: 11, color: "#6b7280" } }, "または上のカレンダーで日を押して選ぶ")),
+      E("div", { style: { display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center", marginBottom: 6, minHeight: 24 } },
+        E("span", { style: { fontSize: 11, color: "#6b7280", marginRight: 2 } }, "コピー先："),
+        cp.dates.length ? cp.dates.slice().sort().map(function (d) {
+          return E("button", { key: d, title: "外す", onClick: function () { upC({ dates: cp.dates.filter(function (y) { return y !== d; }) }); }, style: { fontSize: 12, padding: "2px 8px", borderRadius: 12, border: "1px solid #f59e0b", background: "#fef3c7", cursor: "pointer" } }, cMD(d) + "（" + wk[cdOf(d).getDay()] + "）×");
+        }) : E("span", { style: { fontSize: 12, color: "#9ca3af" } }, "まだ選んでいません")),
+      E("div", { style: { display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" } },
+        E("label", { style: { fontSize: 12, display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" } },
+          E("input", { type: "checkbox", checked: !!cp.num, onChange: function (e) { upC({ num: e.target.checked }); } }), "予定名に「2回目」「3回目」…を付ける"),
+        E("button", { className: "btn btn-sm btn-primary", disabled: busy || !cp.dates.length, onClick: function () { copyTo(x, cp.dates, cp.num); } }, busy ? "…" : (cp.dates.length || "") + (cp.dates.length ? "日分を追加" : "追加")),
+        E("button", { className: "btn btn-sm btn-secondary", onClick: function () { setCp(null); setErr(""); } }, "やめる")));
+  };
   var chip = function (txt) {
     return E("button", { key: txt, onClick: function () { up("t", ((form.t || "") + " " + txt).trim()); },
       style: { fontSize: 11, padding: "3px 9px", borderRadius: 12, border: "1px solid #d1d5db", background: "#fff", cursor: "pointer", whiteSpace: "nowrap" } }, txt);
@@ -3335,9 +3380,11 @@ function CalendarCard(props) {
       cells.map(function (ds, i) {
         if (!ds) return E("div", { key: "e" + i });
         var list = evOf(ds), isT = ds === today, isS = ds === sel;
-        var isO = over === ds;
-        return E("div", Object.assign({ key: ds, onClick: function () { setSel(ds); },
-          style: { minHeight: cellH, padding: 3, borderRadius: 6, cursor: "pointer", background: isO ? "#dbeafe" : isS ? "#e0f2f1" : isT ? "#fffbeb" : "#f9fafb", border: isO ? "2px dashed #1B4F8A" : isS ? "2px solid #20A6A2" : isT ? "1px solid #fcd34d" : "1px solid #f3f4f6", overflow: "hidden" } }, dropProps(ds)),
+        var isO = over === ds, isC = !!(cp && cp.dates.indexOf(ds) >= 0);
+        return E("div", Object.assign({ key: ds, onClick: function () {
+            if (cp) { if (ds === cp.x.sd) return; setCp(Object.assign({}, cp, { dates: isC ? cp.dates.filter(function (y) { return y !== ds; }) : cp.dates.concat([ds]) })); return; }
+            setSel(ds); },
+          style: { minHeight: cellH, padding: 3, borderRadius: 6, cursor: "pointer", background: isO ? "#dbeafe" : isC ? "#fef3c7" : isS ? "#e0f2f1" : isT ? "#fffbeb" : "#f9fafb", border: isO ? "2px dashed #1B4F8A" : isC ? "2px solid #f59e0b" : isS ? "2px solid #20A6A2" : isT ? "1px solid #fcd34d" : "1px solid #f3f4f6", overflow: "hidden" } }, dropProps(ds)),
           E("div", { style: { fontSize: 11, fontWeight: 700, color: i % 7 === 0 ? "#dc2626" : i % 7 === 6 ? "#2563eb" : "#374151" } }, Number(ds.slice(8))),
           list.slice(0, maxEv).map(function (x, j) {
             return E("div", Object.assign({ key: j, title: x.t + (isRep(x) ? "（繰り返し）" : "（ドラッグで別の日へ移動）"), style: { cursor: isRep(x) ? "pointer" : "grab", opacity: drag && drag.id === x.id ? 0.4 : 1, fontSize: 10, lineHeight: 1.35, color: calEvText(x), background: calEvColor(x), border: "1px solid " + calEvDot(x), borderLeft: x.c ? "4px solid #111827" : "1px solid " + calEvDot(x), boxShadow: calIsIns(x.t) ? "inset 0 0 0 2px #eab308" : "none", fontWeight: 600, borderRadius: 3, padding: "1px 3px", marginTop: 1, whiteSpace: mode === "month" ? "nowrap" : "normal", overflow: "hidden", textOverflow: "ellipsis", wordBreak: "break-word" } }, dragProps(x)), calBadge(x, true), (x.a ? "" : x.st + " ") + calRest(x.t));
@@ -3350,15 +3397,16 @@ function CalendarCard(props) {
           onChange: function (e) { setQuick(e.target.value); },
           onKeyDown: function (e) { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); addQuick(); } } }),
         E("button", { className: "btn btn-sm btn-primary", onClick: addQuick, disabled: busy }, "1行で追加")),
-      E("div", { style: { fontWeight: 700, fontSize: 13, marginBottom: 4 } }, sel.replace(/-/g, "/"), "（", wk[cdOf(sel).getDay()], "）の予定", E("span", { style: { fontSize: 10, color: "#9ca3af", fontWeight: 400, marginLeft: 8 } }, "予定はドラッグで別の日へ移せます／✏️で日時を変更")),
+      E("div", { style: { fontWeight: 700, fontSize: 13, marginBottom: 4 } }, sel.replace(/-/g, "/"), "（", wk[cdOf(sel).getDay()], "）の予定", E("span", { style: { fontSize: 10, color: "#9ca3af", fontWeight: 400, marginLeft: 8 } }, "ドラッグで別の日へ移動／✏️で日時を変更／📋で継続（コピー）。Ctrl・⌥を押しながらドラッグでもコピー")),
       evOf(sel).length === 0 ? E("div", { style: { fontSize: 12, color: "#9ca3af", marginBottom: 6 } }, "予定はありません")
         : E("div", { style: { marginBottom: 6 } }, evOf(sel).map(function (x, j) {
             return E(React.Fragment, { key: j }, E("div", Object.assign({ style: { cursor: isRep(x) ? "default" : "grab", display: "flex", alignItems: "center", gap: 8, padding: "4px 2px", borderBottom: "1px solid #f9fafb" } }, dragProps(x)),
               E("span", { style: { width: 8, height: 8, borderRadius: 4, background: calEvDot(x), flexShrink: 0 } }),
               E("span", { style: { fontSize: 12, color: "#6b7280", width: 86, flexShrink: 0 } }, x.a ? "終日" : x.st + "–" + x.et),
               E("span", { style: { fontSize: 13, flex: 1, minWidth: 0, wordBreak: "break-word", background: calIsIns(x.t) ? "#fef9c3" : "transparent", borderRadius: 4, padding: calIsIns(x.t) ? "0 4px" : 0 } }, calBadge(x), calRest(x.t), x.l ? E("span", { style: { fontSize: 11, color: "#6b7280" } }, "　📍" + x.l) : null),
-              E("button", { key: "ed", onClick: function () { if (edit && edit.x.id === x.id) setEdit(null); else openEdit(x); }, disabled: busy, title: "日時を変える", style: { border: "none", background: "none", fontSize: 15, cursor: "pointer", padding: "0 4px", flexShrink: 0 } }, "✏️"),
-              E("button", { onClick: function () { del(x); }, disabled: busy, title: "削除", style: { border: "none", background: "none", color: "#9ca3af", fontSize: 16, cursor: "pointer", padding: "0 4px", flexShrink: 0 } }, "×")), edit && edit.x.id === x.id ? editPanel(x) : null);
+              E("button", { key: "cp", onClick: function () { if (cp && cp.x.id === x.id && cp.x.sd === x.sd) { setCp(null); setErr(""); } else openCopy(x); }, disabled: busy, title: "継続（ほかの日にコピー）", style: { border: "none", background: "none", fontSize: 15, cursor: "pointer", padding: "0 4px", flexShrink: 0 } }, "📋"),
+              E("button", { key: "ed", onClick: function () { setCp(null); if (edit && edit.x.id === x.id) setEdit(null); else openEdit(x); }, disabled: busy, title: "日時を変える", style: { border: "none", background: "none", fontSize: 15, cursor: "pointer", padding: "0 4px", flexShrink: 0 } }, "✏️"),
+              E("button", { onClick: function () { del(x); }, disabled: busy, title: "削除", style: { border: "none", background: "none", color: "#9ca3af", fontSize: 16, cursor: "pointer", padding: "0 4px", flexShrink: 0 } }, "×")), edit && edit.x.id === x.id ? editPanel(x) : null, cp && cp.x.id === x.id && cp.x.sd === x.sd ? cpPanel(x) : null);
           })),
       (function () {
         var seg = function (on, label, onClick, col) { return E("button", { key: label, onClick: onClick, style: { fontSize: 12, padding: "5px 12px", borderRadius: 8, border: "1px solid " + (on ? (col || "#1B4F8A") : "#d1d5db"), background: on ? (col || "#1B4F8A") : "#fff", color: on ? "#fff" : "#374151", fontWeight: on ? 700 : 400, cursor: "pointer", minHeight: 34 } }, label); };
