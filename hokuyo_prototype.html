@@ -2166,6 +2166,60 @@ function breedingNextEvent(c, todayS){
   return {status:st,date:target,type:type,detail:detail+" "+lbl(diff),diff:diff,rule:rule};
 }
 // 保存トースト（画面下に3秒表示）
+// ═══ 2026-12-20 院長指示: 誤って消しても戻せるように（ゴミ箱30日・削除直後10秒の「元に戻す」）═══
+// ゴミ箱は clinicData/trash の items.{tid} に1件ずつ入れる（端末どうしで上書きし合わない）
+var TRASH_DAYS = 30;
+function trashNewId() { return "t" + Date.now() + "_" + Math.random().toString(36).slice(2, 7); }
+function _trashLocalGet() { try { return JSON.parse(localStorage.getItem("hokuyo_trash_local") || "{}") || {}; } catch (e) { return {}; } }
+function _trashLocalSet(o) { try { localStorage.setItem("hokuyo_trash_local", JSON.stringify(o)); } catch (e) {} try { window.dispatchEvent(new Event("hokuyo-trash")); } catch (e) {} }
+function trashWrite(entry) {
+  entry = JSON.parse(JSON.stringify(entry));
+  var loc = _trashLocalGet(); loc[entry.tid] = entry; _trashLocalSet(loc);   // 送れるまで端末にも控えておく
+  if (typeof FIREBASE_ENABLED !== "undefined" && FIREBASE_ENABLED && typeof firebaseDB !== "undefined" && firebaseDB) {
+    var o = {}; o[entry.tid] = entry;
+    return firebaseDB.collection(SYNC_COLLECTION).doc("trash").set({ items: o }, { merge: true })
+      .then(function () { var l = _trashLocalGet(); delete l[entry.tid]; _trashLocalSet(l); })
+      .catch(function (e) { _addDebug("ゴミ箱への書き込みエラー（この端末に控えあり）: " + (e.message || e)); });
+  }
+  return Promise.resolve();
+}
+function trashRemove(tid) {
+  var l = _trashLocalGet(); if (l[tid]) { delete l[tid]; _trashLocalSet(l); }
+  if (typeof FIREBASE_ENABLED !== "undefined" && FIREBASE_ENABLED && typeof firebaseDB !== "undefined" && firebaseDB) {
+    return firebaseDB.collection(SYNC_COLLECTION).doc("trash").update(new firebase.firestore.FieldPath("items", tid), firebase.firestore.FieldValue.delete())
+      .catch(function (e) { _addDebug("ゴミ箱の削除エラー: " + (e.message || e)); });
+  }
+  return Promise.resolve();
+}
+// 一般の来院行・繁殖の所見行を1行の文で表す（確認画面・ゴミ箱用）
+function trashRowDesc(rk, r, drugsMaster) {
+  if (!r) return "";
+  if (rk === "findings") {
+    var bm = typeof INIT_BREEDING_TREATMENTS !== "undefined" ? INIT_BREEDING_TREATMENTS : [];
+    var procs = (r.procedures || []).map(function (pid) { var m = bm.find(function (x) { return x.id === pid; }); return m ? m.name : String(pid); });
+    if (r.insem) procs.push("種付"); if (r.concep) procs.push("受胎"); if (r.notConcep) procs.push("不受胎");
+    if (!procs.length && r.memo) procs.push(String(r.memo).slice(0, 20));
+    return (r.date || "日付なし") + " " + (procs.join("・") || "記録なし");
+  }
+  var ts = (r.treatments || []).map(function (t) { return t.name || t.label || ""; }).filter(Boolean);
+  var ds = (r.drugs || []).map(function (x) { var d = (drugsMaster || []).find(function (m) { return m.id === Number(x.drugId); }); return d ? d.name : (x.name || ""); }).filter(Boolean);
+  var amt = 0; try { amt = calcVisitTotal(r, drugsMaster || []); } catch (e) {}
+  return (r.date || "日付なし") + " " + ([].concat(ts, ds).join("・") || "診療") + (amt ? "（¥" + Number(amt).toLocaleString() + "）" : "");
+}
+// 削除直後に画面の下へ10秒「削除しました［元に戻す］」
+function showUndo(msg, onUndo) {
+  try {
+    var old = document.getElementById("__undo"); if (old) { if (old._t) clearTimeout(old._t); old.remove(); }
+    var d = document.createElement("div"); d.id = "__undo";
+    d.style.cssText = "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111827;color:#fff;padding:10px 12px 10px 18px;border-radius:12px;font-size:14px;z-index:100000;display:flex;gap:14px;align-items:center;box-shadow:0 6px 20px rgba(0,0,0,.3);max-width:92vw";
+    var t = document.createElement("span"); t.textContent = "🗑 " + msg; t.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60vw";
+    var b = document.createElement("button"); b.textContent = "元に戻す"; b.style.cssText = "background:#fbbf24;color:#111827;border:none;border-radius:8px;padding:8px 14px;font-weight:800;font-size:14px;cursor:pointer;flex-shrink:0";
+    var n = document.createElement("span"); n.style.cssText = "font-size:12px;color:#9ca3af;flex-shrink:0"; var left = 10; n.textContent = left + "秒";
+    b.onclick = function () { clearInterval(iv); d.remove(); try { onUndo(); } catch (e) { alert("元に戻せませんでした: " + (e.message || e)); } };
+    d.appendChild(t); d.appendChild(b); d.appendChild(n); document.body.appendChild(d);
+    var iv = setInterval(function () { left--; n.textContent = left + "秒"; if (left <= 0) { clearInterval(iv); d.remove(); } }, 1000);
+  } catch (e) {}
+}
 function showToast(msg, kind){
   try{
     var old=document.getElementById("__toast"); if(old) old.remove();
@@ -5488,7 +5542,11 @@ function GeneralKartePage({
   // 削除機能: 診療履歴の行を削除
   const deleteVisit = (idx) => {
     if (!kase) return;
-    if (!confirm("\u3053\u306E\u8A3A\u7642\u5C65\u6B74\u3092\u524A\u9664\u3057\u307E\u3059\u304B\uFF1F\n\u203B\u524A\u9664\u3059\u308B\u3068\u5143\u306B\u623B\u305B\u307E\u305B\u3093")) return;
+    const dv = pastVisits[idx];
+    const dFarm = horse ? farms.find(f => f.id === horse.farmId) : null;
+    const dWho = (dFarm ? dFarm.name : "") + "／" + (horse ? horse.name : "");
+    const dDesc = trashRowDesc("visits", dv, drugsMaster);
+    if (!confirm("この診療行を削除しますか？\n\n" + dDesc + "\n（" + dWho + "）\n\n※ 消した行はゴミ箱に30日残り、元に戻せます")) return;
     const updatedVisits = pastVisits.filter((_, i) => i !== idx);
     const delRid = pastVisits[idx] && pastVisits[idx].rid;
     if (editVisitIdx === idx) { cancelEdit(); }
@@ -5498,6 +5556,10 @@ function GeneralKartePage({
       visits: updatedVisits,
       _delRids: delRid ? [delRid] : []    // 同期: この行は意図して削除（他端末追加分と区別）
     });
+    // 2026-12-20 ゴミ箱へ・10秒「元に戻す」
+    const en = { tid: trashNewId(), kind: "row", rk: "visits", caseId: kase.id, caseType: "一般", row: dv, label: dDesc, who: dWho, at: new Date().toISOString(), by: currentVet || "", dev: _deviceId };
+    trashWrite(en);
+    showUndo(dDesc + "（" + dWho + "）を削除しました", () => { if (window.__trashRestore) window.__trashRestore(en); });
   };
 
   // 過去診療パネル（右サイドバー用）
@@ -5661,8 +5723,7 @@ function GeneralKartePage({
   }, "\u30AD\u30E3\u30F3\u30BB\u30EB"), !isNew && pastVisits.length > 0 && React.createElement("button", { className: "btn btn-secondary", onClick: () => setShowSummary(true), style: { padding: "8px 14px", fontSize: 14, borderColor: "#0f766e", color: "#0f766e", background: "#f0fdfa" } }, "📈 経過まとめ"), !isNew && onDelete && /*#__PURE__*/React.createElement("button", {
     className: "btn btn-sm",
     onClick: () => {
-      onDelete(kase.id);
-      onBack();
+      if (onDelete(kase.id) !== false) onBack();
     },
     style: {
       background: "#fee2e2",
@@ -7317,6 +7378,8 @@ function BreedingInputPage({
 }) {
   const vetOptions = (vets && vets.length ? vets : ["佐藤", "關"]);
   const delRidsRef = useRef([]);   // この画面で削除した所見行の rid（保存時に親へ渡す）
+  const bMountedRef = useRef(true);
+  useEffect(() => { bMountedRef.current = true; return () => { bMountedRef.current = false; }; }, []);
   const [selectedHorse, setSelectedHorse] = useState(kase ? String(kase.horseId) : "");
   const [unlockHorse, setUnlockHorse] = useState(false); // 既存カルテの馬を変更するときに解除
   const [filterFarm, setFilterFarm] = useState(() => {
@@ -7657,7 +7720,7 @@ function BreedingInputPage({
       fontSize: 11,
       color: "#9ca3af"
     }
-  }, "\u81EA\u52D5\u4FDD\u5B58"), kase && onDelete && /*#__PURE__*/React.createElement("button", {className:"btn btn-danger btn-sm",style:{marginLeft:"auto"},onClick:function(){if(confirm("この繁殖カルテを削除しますか？\n（"+( horse?.name||"不明")+"）")){onDelete(kase.id);onBack();}}}, "\u2715 \u524A\u9664"))), scheduledExam && bStatus === "種付中" && /*#__PURE__*/React.createElement("div", {
+  }, "\u81EA\u52D5\u4FDD\u5B58"), kase && onDelete && /*#__PURE__*/React.createElement("button", {className:"btn btn-danger btn-sm",style:{marginLeft:"auto"},onClick:function(){if(onDelete(kase.id)!==false)onBack();}}, "\u2715 \u524A\u9664"))), scheduledExam && bStatus === "種付中" && /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
       padding: 14,
@@ -7885,7 +7948,29 @@ function BreedingInputPage({
         fontSize: 12
       }
     })), findings.length > 1 && /*#__PURE__*/React.createElement("button", {
-      onClick: () => { if (f.rid) delRidsRef.current.push(f.rid); setFindings(p => p.filter((_, idx) => idx !== i)); },
+      title: "この回の記録を削除",
+      onClick: () => {
+        // 2026-12-20 院長指示: 削除の確認に内容を出し、ゴミ箱へ。10秒「元に戻す」
+        const dWho = (farm ? farm.name : "") + "／" + (horse ? horse.name : "");
+        const dDesc = trashRowDesc("findings", f);
+        if (!confirm("この回の記録を削除しますか？\n\n" + dDesc + "\n（" + dWho + "）\n\n※ 消した行はゴミ箱に30日残り、元に戻せます")) return;
+        // この画面で足した行は画面側に行IDが無いことがある → 保存済みのカルテから行IDを探す（無いと他端末に残ってしまう）
+        let delRid = f.rid;
+        if (!delRid) { try { const cc = window.__emr.getState().cases.find(c => c.id === caseIdRef.current); const ad = cc ? adoptRowIds(findings, cc.findings || []) : null; if (ad && ad[i] && ad[i].rid) delRid = ad[i].rid; } catch (e) {} }
+        if (delRid) delRidsRef.current.push(delRid);
+        setFindings(p => p.filter((_, idx) => idx !== i));
+        const en = { tid: trashNewId(), kind: "row", rk: "findings", caseId: caseIdRef.current, caseType: "繁殖", row: Object.assign({}, f, delRid ? { rid: delRid } : {}), label: dDesc, who: dWho, at: new Date().toISOString(), by: currentVet || "", dev: _deviceId };
+        trashWrite(en);
+        showUndo(dDesc + "（" + dWho + "）を削除しました", () => {
+          if (bMountedRef.current) {   // この画面を開いたまま → 画面の所見に戻す（新しい行IDで保存される）
+            const nf = Object.assign({}, f); delete nf.rid; delete nf.seq;
+            bfJumpRef.current = nf;
+            setFindings(p => [...p, nf].sort((a, b) => (b.date || "").localeCompare(a.date || "")));
+            trashRemove(en.tid);
+            showToast("元に戻しました");
+          } else if (window.__trashRestore) window.__trashRestore(en);
+        });
+      },
       style: {
         color: "#ef4444",
         background: "none",
@@ -10150,7 +10235,7 @@ function BillingPage({
 }
 
 // ═══════════════ MASTERS ═══════════════
-function MastersPage({farms, horses, drugsMaster, treatmentsMaster, cases, onAddFarm, onEditFarm, onDeleteFarm, onAddHorse, onEditHorse, onDeleteHorse, onAddDrug, onEditDrug, onDeleteDrug, onUpdateDrug, onMergeDrugs, onAddTreatment, onEditTreatment, onDeleteTreatment, breedingTreatments, setBreedingTreatments, purchaseHistory}) {
+function MastersPage({trashItems, onTrashRestore, farms, horses, drugsMaster, treatmentsMaster, cases, onAddFarm, onEditFarm, onDeleteFarm, onAddHorse, onEditHorse, onDeleteHorse, onAddDrug, onEditDrug, onDeleteDrug, onUpdateDrug, onMergeDrugs, onAddTreatment, onEditTreatment, onDeleteTreatment, breedingTreatments, setBreedingTreatments, purchaseHistory}) {
   const [mergeSel, setMergeSel] = useState([]);        // 統合対象に選んだ薬品ID
   const [mergeTarget, setMergeTarget] = useState(null); // 統合先の選択モーダル
   const [tab, setTab] = useState("farms");
@@ -10309,7 +10394,7 @@ function MastersPage({farms, horses, drugsMaster, treatmentsMaster, cases, onAdd
     return t.name.toLowerCase().includes(searchTreat.toLowerCase());
   });
 
-  const tabBar = /*#__PURE__*/React.createElement("div", {style: {display: "flex", gap: 4, marginBottom: 20, background: "#f3f4f6", padding: 4, borderRadius: 10, width: "fit-content", position: "sticky", top: 0, zIndex: 20, boxShadow: "0 2px 4px rgba(0,0,0,0.05)"}}, [{id: "farms", l: "\u7267\u5834", n: farms.length}, {id: "horses", l: "\u99AC", n: horses.length}, {id: "drugs", l: "\u85AC\u54C1", n: drugsMaster.length}, {id: "treatments", l: "\u51E6\u7F6E", n: treatmentsMaster.length}].map(t => /*#__PURE__*/React.createElement("button", {key: t.id, onClick: () => handleTabChange(t.id), className: `tab-btn ${tab === t.id ? "active" : ""}`}, t.l, "(", t.n, ")")));
+  const tabBar = /*#__PURE__*/React.createElement("div", {style: {display: "flex", gap: 4, marginBottom: 20, background: "#f3f4f6", padding: 4, borderRadius: 10, width: "fit-content", position: "sticky", top: 0, zIndex: 20, boxShadow: "0 2px 4px rgba(0,0,0,0.05)"}}, [{id: "farms", l: "\u7267\u5834", n: farms.length}, {id: "horses", l: "\u99AC", n: horses.length}, {id: "drugs", l: "\u85AC\u54C1", n: drugsMaster.length}, {id: "treatments", l: "\u51E6\u7F6E", n: treatmentsMaster.length}, {id: "trash", l: "🗑 ゴミ箱", n: (trashItems || []).length}].map(t => /*#__PURE__*/React.createElement("button", {key: t.id, onClick: () => handleTabChange(t.id), className: `tab-btn ${tab === t.id ? "active" : ""}`}, t.l, "(", t.n, ")")));
 
   const farmsTabContent = tab === "farms" ? /*#__PURE__*/React.createElement("div", null,
     /*#__PURE__*/React.createElement("div", {style: {display: "flex", gap: 8, marginBottom: 10, alignItems: "center", flexWrap: "wrap"}},
@@ -10634,8 +10719,36 @@ function MastersPage({farms, horses, drugsMaster, treatmentsMaster, cases, onAdd
     farmsTabContent,
     horsesTabContent,
     drugsTabContent,
-    treatmentsTabContent
+    treatmentsTabContent,
+    tab === "trash" ? React.createElement(TrashPanel, { items: trashItems || [], onRestore: onTrashRestore }) : null
   );
+}
+// 2026-12-20 院長指示: ゴミ箱（消した行・カルテを30日残す。ボタン1つで元の位置に戻す）
+function TrashPanel({ items, onRestore }) {
+  const E = React.createElement;
+  const now = Date.now();
+  const fmt = iso => { const d = new Date(iso); return isNaN(d) ? "" : (d.getMonth() + 1) + "/" + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+  const kindL = e => e.kind === "case" ? (e.caseType || "") + "カルテ丸ごと" : e.rk === "findings" ? "繁殖の所見行" : "一般の診療行";
+  return E("div", null,
+    E("div", { className: "card", style: { padding: 12, marginBottom: 12, background: "#fffbeb", border: "1px solid #fcd34d", fontSize: 13, color: "#92400e" } },
+      "消した診療行・所見行・カルテは、ここに", TRASH_DAYS, "日間残ります。「元に戻す」で元のカルテに戻ります（他の端末にも反映されます）。", TRASH_DAYS, "日を過ぎると自動で完全に消えます。"),
+    !items.length ? E("div", { className: "card", style: { padding: 24, textAlign: "center", color: "#9ca3af" } }, "ゴミ箱は空です") :
+    E("div", { className: "card", style: { overflow: "auto" } },
+      E("table", null,
+        E("thead", null, E("tr", { style: { background: "#f9fafb" } }, ["消した日時", "誰が", "種類", "内容", "牧場／馬", "残り", ""].map((h, i) => E("th", { key: i }, h)))),
+        E("tbody", null, items.map(e => {
+          const left = Math.max(0, TRASH_DAYS - Math.floor((now - new Date(e.at).getTime()) / 86400000));
+          return E("tr", { key: e.tid },
+            E("td", { style: { whiteSpace: "nowrap", fontSize: 12 } }, fmt(e.at)),
+            E("td", { style: { whiteSpace: "nowrap", fontSize: 12 } }, (e.by || "—") + (e.dev === _deviceId ? "（この端末）" : "（" + String(e.dev || "").slice(-6) + "）")),
+            E("td", { style: { whiteSpace: "nowrap", fontSize: 12 } }, kindL(e)),
+            E("td", { style: { fontSize: 13 } }, e.label || ""),
+            E("td", { style: { fontSize: 13 } }, e.who || ""),
+            E("td", { style: { fontSize: 12, color: left <= 3 ? "#dc2626" : "#6b7280", whiteSpace: "nowrap" } }, "あと" + left + "日"),
+            E("td", { style: { whiteSpace: "nowrap" } },
+              E("button", { className: "btn btn-primary btn-sm", onClick: () => { if (confirm("元に戻しますか？\n\n" + (e.label || "") + "\n（" + (e.who || "") + "）")) onRestore(e); } }, "元に戻す"),
+              E("button", { className: "btn btn-secondary btn-sm", style: { marginLeft: 4, color: "#b91c1c" }, onClick: () => { if (confirm("ゴミ箱から完全に消します。もう元に戻せません。\n\n" + (e.label || "") + "\n（" + (e.who || "") + "）")) trashRemove(e.tid); } }, "完全に削除")));
+        })))));
 }
 
 // ═══════════════ 仕入と販売の照合 ═══════════════
@@ -15357,13 +15470,73 @@ function App() {
     if (page === "general_new") setPage("general_edit");
     if (page === "breeding_new") setPage("breeding_edit");
   };
+  // 2026-12-20 院長指示: カルテを消すときは内容（行数・合計金額）を確認に出し、ゴミ箱へ（30日）。10秒「元に戻す」
+  const trashCaseLabel = c => {
+    const h = horses.find(x => x.id === c.horseId);
+    const f = farms.find(x => x.id === (c.farmId || (h && h.farmId)));
+    const rk = c.type === "一般" ? "visits" : c.type === "繁殖" ? "findings" : null;
+    const n = rk ? (c[rk] || []).length : (c.pharmaItems || []).length;
+    let amt = 0; try { amt = calcCaseTotal(c, drugsMaster); } catch (e) {}
+    return { who: (f ? f.name : "") + "／" + (h ? h.name : "不明"), text: (c.type || "") + "カルテ" + (c.diagnosis ? "「" + c.diagnosis + "」" : "") + " " + n + "行・合計 ¥" + Number(amt || 0).toLocaleString() };
+  };
   const deleteCase = id => {
-    if (!confirm("\u3053\u306E\u30AB\u30EB\u30C6\u3092\u524A\u9664\u3057\u307E\u3059\u304B\uFF1F\u3053\u306E\u64CD\u4F5C\u306F\u53D6\u308A\u6D88\u305B\u307E\u305B\u3093\u3002")) return;
-    setCases(p => p.filter(c => c.id !== id));
+    const c = cases.find(x => x.id === id);
+    if (!c) return false;
+    const lb = trashCaseLabel(c);
+    if (!confirm("このカルテを丸ごと削除しますか？\n\n" + lb.who + "\n" + lb.text + "\n\n※ 消したカルテはゴミ箱に30日残り、元に戻せます")) return false;
+    setCases(p => p.filter(x => x.id !== id));
     if (editingCase && editingCase.id === id) {
       setEditingCase(null);
     }
+    const en = { tid: trashNewId(), kind: "case", caseId: id, caseType: c.type || "", caseData: c, label: lb.text, who: lb.who, at: new Date().toISOString(), by: currentVet || "", dev: _deviceId };
+    trashWrite(en);
+    showUndo(lb.who + " の" + lb.text + "を削除しました", () => restoreTrash(en));
+    return true;
   };
+  // ゴミ箱から戻す（行は新しい行IDで戻す → 他の端末にも確実に「追加」として届く）
+  const restoreTrash = en => {
+    const all = (window.__emr && window.__emr.getState) ? window.__emr.getState().cases : cases;
+    if (en.kind === "case") {
+      if (all.some(x => x.id === en.caseId)) { showToast("このカルテはすでに一覧にあります（戻す必要はありません）", "warn"); trashRemove(en.tid); return true; }
+      setCases(p => [...p, Object.assign({}, en.caseData, { updatedAt: new Date().toISOString() })]);
+      trashRemove(en.tid);
+      showToast("カルテを元に戻しました：" + (en.who || ""));
+      return true;
+    }
+    const c = all.find(x => x.id === en.caseId);
+    if (!c) { alert("この行のカルテそのものが削除されています。\n先にゴミ箱から「カルテ」を元に戻してから、この行を戻してください。"); return false; }
+    const rk = en.rk || (c.type === "繁殖" ? "findings" : "visits");
+    const row = Object.assign({}, en.row, { rid: newRowId(), seq: Date.now() });
+    const upd = c2 => Object.assign({}, c2, { [rk]: [...(c2[rk] || []), row].sort(_rowSort(rk)), updatedAt: new Date().toISOString() });
+    setCases(p => p.map(x => x.id === en.caseId ? upd(x) : x));
+    if (editingCase && editingCase.id === en.caseId) setEditingCase(upd(editingCase));
+    trashRemove(en.tid);
+    showToast("元に戻しました：" + (en.label || ""));
+    return true;
+  };
+  React.useEffect(() => { window.__trashRestore = restoreTrash; });
+  // ゴミ箱の中身（全端末共通）。30日を過ぎたものは自動で完全削除
+  const [trashItems, setTrashItems] = useState([]);
+  React.useEffect(() => {
+    let un = null, purged = false, lastRemote = {};
+    const apply = remote => {
+      lastRemote = remote || {};
+      const loc = _trashLocalGet();
+      const all = Object.assign({}, remote || {}, loc);
+      const lim = Date.now() - TRASH_DAYS * 86400000;
+      const list = [];
+      Object.keys(all).forEach(k => { const e = all[k]; if (!e || !e.tid) return; if (new Date(e.at).getTime() < lim) { if (!purged) trashRemove(e.tid); return; } list.push(e); });
+      purged = true;
+      list.sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+      setTrashItems(list);
+    };
+    if (FIREBASE_ENABLED && firebaseDB) {
+      un = firebaseDB.collection(SYNC_COLLECTION).doc("trash").onSnapshot(d => apply(d.exists ? (d.data().items || {}) : {}), e => { _addDebug("ゴミ箱の読み込みエラー: " + (e.message || e)); apply({}); });
+    } else apply({});
+    const onLocal = () => apply(lastRemote);
+    window.addEventListener("hokuyo-trash", onLocal);
+    return () => { if (un) un(); window.removeEventListener("hokuyo-trash", onLocal); };
+  }, []);
   const renderPage = () => {
     switch (page) {
       case "dashboard":
@@ -15574,6 +15747,8 @@ function App() {
         return renderReports();
       case "masters":
         return /*#__PURE__*/React.createElement(MastersPage, {
+          trashItems: trashItems,
+          onTrashRestore: restoreTrash,
           farms: farms,
           horses: horses,
           cases: cases,
@@ -16184,17 +16359,18 @@ function App() {
       },
       onClick: e => e.stopPropagation()
     }, /*#__PURE__*/React.createElement("button", {
-      onClick: () => deleteCase(c.id),
+      onClick: () => openCase(c),
+      title: "削除はカルテを開いた中で行います",
       style: {
         fontSize: 10,
-        padding: "2px 6px",
+        padding: "2px 8px",
         borderRadius: 4,
-        border: "1px solid #fca5a5",
-        background: "#fee2e2",
-        color: "#dc2626",
+        border: "1px solid #bfdbfe",
+        background: "#eff6ff",
+        color: "#1d4ed8",
         cursor: "pointer"
       }
-    }, "\u524A\u9664"))));
+    }, "開く"))));
     })))));
   }
   const [pFilterFarm, setPFilterFarm] = useState("");
