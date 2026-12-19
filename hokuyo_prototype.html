@@ -14640,6 +14640,11 @@ function App() {
   const [gFilterMonth, setGFilterMonth] = useState(() => todayJST().slice(0, 7));   // 2026-11-14 院長指示: 一覧は今月から開く
   const [gFilterVet, setGFilterVet] = useState("");
   const [gFilterDx, setGFilterDx] = useState("");   // 2026-11-15 病名で絞り込み
+  // 2026-12-19 院長指示: 馬名・病名で全期間から検索（入力中は年・月の絞り込みを外して探す）
+  const [gQHorse, setGQHorse] = useState("");
+  const [gQDx, setGQDx] = useState("");
+  const gNorm = s => String(s || "").normalize("NFKC").toLowerCase().replace(/[\u3041-\u3096]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0x60)).replace(/[\s・･\-ー－]/g, "");
+  const gSearching = !!(gQHorse.trim() || gQDx.trim());
   // 2026-11-15 院長指示: 絞り込みは「1つ前に戻る」ができるように履歴を持つ。リセットは全期間ではなく今月に戻す
   const gSnap = JSON.stringify([gFilterFarm, gFilterStatus, gFilterBilling, gFilterYear, gFilterMonth, gFilterVet, gFilterDx]);
   const gHist = React.useRef([]); const gPrevSnap = React.useRef(null); const gRestoring = React.useRef(false); const [gHistN, setGHistN] = useState(0);
@@ -15776,8 +15781,10 @@ function App() {
       if (gFilterFarm && e.f?.name !== gFilterFarm) return false;
       if (gFilterStatus && e.c.caseStatus !== gFilterStatus) return false;
       if (gFilterBilling && e.bc !== gFilterBilling) return false;
-      if (gFilterYear && !(e.mm || "").startsWith(gFilterYear)) return false;
-      if (gFilterMonth && e.mm !== gFilterMonth) return false;
+      if (!gSearching && gFilterYear && !(e.mm || "").startsWith(gFilterYear)) return false;
+      if (!gSearching && gFilterMonth && e.mm !== gFilterMonth) return false;
+      if (gQHorse.trim() && gNorm(e.h?.name).indexOf(gNorm(gQHorse)) < 0) return false;
+      if (gQDx.trim() && gNorm(e.c.diagnosis).indexOf(gNorm(gQDx)) < 0) return false;
       if (gFilterVet && gVetsOf(e.c).indexOf(gFilterVet) < 0) return false;
       if (gFilterDx && (e.c.diagnosis || "") !== gFilterDx) return false;
       return true;
@@ -15831,7 +15838,7 @@ function App() {
       const amt = filtered.reduce((a, e) => a + (e.t || 0), 0);
       const cnt = (fn) => { const m = {}; filtered.forEach(e => { const k = fn(e); if (k) m[k] = (m[k] || 0) + 1; }); return Object.keys(m).map(k => [k, m[k]]).sort((a, b) => b[1] - a[1]); };
       const st = cnt(e => e.c.caseStatus || "継続中"), vt = (() => { const m = {}; filtered.forEach(e => gVetsOf(e.c).forEach(v => { m[v] = (m[v] || 0) + 1; })); return Object.keys(m).map(k => [k, m[k]]).sort((a, b) => b[1] - a[1]); })(), dx = cnt(e => e.c.diagnosis || ""), fm = cnt(e => e.f?.name || "");
-      const per = gFilterMonth ? (Number(gFilterMonth.slice(0, 4)) + "年" + Number(gFilterMonth.slice(5, 7)) + "月") : gFilterYear ? gFilterYear + "年" : "全期間";
+      const per = gSearching ? "全期間・検索" : gFilterMonth ? (Number(gFilterMonth.slice(0, 4)) + "年" + Number(gFilterMonth.slice(5, 7)) + "月") : gFilterYear ? gFilterYear + "年" : "全期間";
       const label = [per, gFilterFarm, gFilterDx, gFilterStatus, gFilterVet && (gFilterVet + "先生"), gFilterBilling].filter(Boolean).join(" ／ ");
       const chip = (text, bg, c, on, onClick, key) => React.createElement("span", { key: key || text, onClick: onClick, title: onClick ? (on ? "絞り込みを解除" : "これで絞り込む") : "", style: { background: bg, color: c, borderRadius: 999, padding: "3px 10px", fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", cursor: onClick ? "pointer" : "default", border: on ? "2px solid " + c : "2px solid transparent" } }, text);
       const sep = k => React.createElement("span", { key: k, style: { width: 1, height: 22, background: "#bfdbfe" } });
@@ -16035,7 +16042,12 @@ function App() {
         border: "none",
         cursor: "pointer"
       }
-    }, "× リセット（今月に戻す）")), listFarmBanner(gFilterFarm, () => setGFilterFarm("")), gFilterDx ? listFarmBanner("病名「" + gFilterDx + "」", () => setGFilterDx("")) : null, gSummaryBar(), /*#__PURE__*/React.createElement("div", {
+    }, "× リセット（今月に戻す）")), React.createElement("div", { className: "card", style: { padding: "8px 12px", marginBottom: 8, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", background: gSearching ? "#eff6ff" : undefined, border: gSearching ? "1.5px solid #1B4F8A" : undefined } },
+      React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: "#1B4F8A" } }, "🔍 全期間から検索"),
+      React.createElement("input", { className: "inp inp-sm", value: gQHorse, onChange: e => setGQHorse(e.target.value), placeholder: "馬名（一部でも可）", style: { width: 180, flex: "0 1 180px" } }),
+      React.createElement("input", { className: "inp inp-sm", value: gQDx, onChange: e => setGQDx(e.target.value), placeholder: "病名（一部でも可）", style: { width: 180, flex: "0 1 180px" } }),
+      gSearching ? React.createElement("span", { style: { fontSize: 12, color: "#1B4F8A" } }, "年・月に関係なく全部のカルテから探しています") : React.createElement("span", { style: { fontSize: 11, color: "#9ca3af" } }, "入力すると年・月の絞り込みを外して探します（ひらがな・カタカナどちらでも可）"),
+      gSearching ? React.createElement("button", { onClick: () => { setGQHorse(""); setGQDx(""); }, className: "btn btn-sm btn-secondary", style: { fontSize: 11, padding: "3px 10px" } }, "× 検索をやめる") : null), listFarmBanner(gFilterFarm, () => setGFilterFarm("")), gFilterDx ? listFarmBanner("病名「" + gFilterDx + "」", () => setGFilterDx("")) : null, gSummaryBar(), /*#__PURE__*/React.createElement("div", {
       className: "card",
       style: {
         overflow: "auto"
