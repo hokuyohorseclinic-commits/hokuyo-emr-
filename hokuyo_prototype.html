@@ -2037,6 +2037,166 @@ function closedYmsTouched(uc, old, farms, horses, closedMonths) {
   for (var k = 0; k < 36; k++) { m++; if (m > 12) { m = 1; y++; } var key = y + "-" + String(m).padStart(2, "0"); if (!closedSet.has(key)) { target = key; break; } }
   return { yms: yms, farmName: farm ? farm.name : "", target: target };
 }
+// ═══ 2026-12-20 院長指示: 誤操作に気づく「変更チェック」（自動バックアップと今のカルテを比べる）═══
+var _ccBackupCache = {};   // backupId → Promise<cases[]>（この画面を開いている間は1回だけ読む）
+function ccLoadBackup(id) {
+  if (_ccBackupCache[id]) return _ccBackupCache[id];
+  var col = firebaseDB.collection("backups");
+  _ccBackupCache[id] = col.doc(id).get().then(function (doc) {
+    if (!doc.exists) throw new Error("バックアップが見つかりません: " + id);
+    var meta = doc.data(), n = meta.parts || 0;
+    var p = n ? Promise.all(Array.from({ length: n }, function (_, i) { return col.doc(id + "__p" + i).get().then(function (x) { if (!x.exists) throw new Error("分割データが足りません"); return x.data().data; }); })).then(function (a) { return a.join(""); }) : Promise.resolve(meta.data);
+    return p.then(function (data) {
+      if (meta.compressed === "lz64") data = LZString.decompressFromBase64(data);
+      var o = JSON.parse(data);
+      return { cases: o.cases || [], at: meta.createdAt && meta.createdAt.toDate ? meta.createdAt.toDate().toISOString() : "" };
+    });
+  });
+  _ccBackupCache[id].catch(function () { delete _ccBackupCache[id]; });
+  return _ccBackupCache[id];
+}
+function ccDevKind() { var u = navigator.userAgent || ""; return /iPad/.test(u) || (/Macintosh/.test(u) && navigator.maxTouchPoints > 1) ? "iPad" : /iPhone/.test(u) ? "iPhone" : /Android/.test(u) ? "Android" : /Mac/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows" : "端末"; }
+// 端末ID → 誰の端末か（設定の担当獣医師と端末の種類）。変更チェック・ゴミ箱で「誰の端末で」を出すため
+function ccRegisterDevice(vet) {
+  try { if (!FIREBASE_ENABLED || !firebaseDB) return; var o = {}; o[_deviceId] = { vet: vet || "", kind: ccDevKind(), at: new Date().toISOString() }; firebaseDB.collection(SYNC_COLLECTION).doc("devices").set({ items: o }, { merge: true }).catch(function () {}); } catch (e) {}
+}
+// キーの順番に左右されない文字列（Firestore から戻ると項目の順番が変わるため）
+function ccStable(v) { if (Array.isArray(v)) return "[" + v.map(ccStable).join(",") + "]"; if (v && typeof v === "object") return "{" + Object.keys(v).sort().map(function (k) { return JSON.stringify(k) + ":" + ccStable(v[k]); }).join(",") + "}"; return JSON.stringify(v === undefined ? null : v); }
+function ccRowSig(r) { var o = Object.assign({}, r); delete o.rid; delete o.seq; delete o.updatedAt; return ccStable(o); }
+function ccClosedFn(c, farms, horses, closedMonths) {
+  var h = (horses || []).find(function (x) { return x.id === c.horseId; });
+  var fid = c.farmId || (h && h.farmId);
+  var farm = (farms || []).find(function (f) { return Number(f.id) === Number(fid); });
+  var cycle = (farm && farm.billingCycle) || "末〆";
+  if (!fid || cycle === "請求なし") return function () { return false; };
+  var set = new Set((closedMonths || []).filter(function (x) { return Number(x.farmId) === Number(fid) && !x.reopened; }).map(function (x) { return x.year + "-" + String(x.month).padStart(2, "0"); }));
+  return function (d) { if (!d || d.length < 10 || !set.size) return false; var y = +d.slice(0, 4), m = +d.slice(5, 7), day = +d.slice(8, 10); if (cycle === "20日〆" && day > 20) { m++; if (m > 12) { m = 1; y++; } } return set.has(y + "-" + String(m).padStart(2, "0")); };
+}
+// 比べた結果（カルテごと）。showAll=false のときは「新しく足しただけ」の普通の入力は出さない
+function ccDiff(bkCases, curCases, farms, horses, closedMonths, drugsMaster, showAll) {
+  var cur = new Map(curCases.map(function (c) { return [c.id, c]; }));
+  var bk = new Map(bkCases.map(function (c) { return [c.id, c]; }));
+  var out = [];
+  var amt = function (c) { try { return calcCaseTotal(c, drugsMaster) || 0; } catch (e) { return 0; } };
+  var rkOf = function (c) { return c.type === "一般" ? "visits" : c.type === "繁殖" ? "findings" : null; };
+  var push = function (b, c) {
+    var base = c || b, rk = rkOf(base);
+    if (b && c) { var ja = rk ? JSON.stringify(b[rk] || []) : JSON.stringify(b.pharmaItems || []), jb = rk ? JSON.stringify(c[rk] || []) : JSON.stringify(c.pharmaItems || []); if (ja === jb) return; if (rk ? ccStable((b[rk] || []).map(function (r) { return r && r.rid; })) === ccStable((c[rk] || []).map(function (r) { return r && r.rid; })) && (b[rk] || []).every(function (r, i) { return ccRowSig(r) === ccRowSig((c[rk] || [])[i]); }) : ccStable(b.pharmaItems || []) === ccStable(c.pharmaItems || [])) return; }   // 行が同じ → 変更なし（速く済ませる）
+    var isClosed = ccClosedFn(base, farms, horses, closedMonths);
+    var g = { id: base.id, b: b, c: c, rk: rk, rows: [], flags: [], amtB: b ? amt(b) : 0, amtC: c ? amt(c) : 0 };
+    if (b && !c) { g.flags.push("カルテごと削除"); out.push(g); return; }
+    if (rk) {
+      var bRows = (b && b[rk]) || [], cRows = c[rk] || [];
+      var cBy = new Map(cRows.filter(function (r) { return r && r.rid; }).map(function (r) { return [r.rid, r]; }));
+      var bBy = new Map(bRows.filter(function (r) { return r && r.rid; }).map(function (r) { return [r.rid, r]; }));
+      var cSigs = new Set(cRows.map(ccRowSig));
+      bRows.forEach(function (r) {
+        if (!r || !r.rid) return;
+        var n = cBy.get(r.rid);
+        if (!n) { if (cSigs.has(ccRowSig(r))) return; g.rows.push({ t: "del", before: r, closed: isClosed(r.date) }); }
+        else if (ccRowSig(n) !== ccRowSig(r)) g.rows.push({ t: "mod", before: r, after: n, closed: isClosed(r.date) || isClosed(n.date) });
+      });
+      var bSigs = new Set(bRows.map(ccRowSig));
+      cRows.forEach(function (r) { if (!r || (r.rid && bBy.has(r.rid)) || bSigs.has(ccRowSig(r))) return; g.rows.push({ t: "add", after: r, closed: isClosed(r.date) }); });
+    } else if (b && c) {
+      g.rows.push({ t: "whole", closed: isClosed(c.openDate) || isClosed(b.openDate) });
+    } else if (!b && c && isClosed(c.openDate)) g.rows.push({ t: "whole", closed: true });
+    var dels = g.rows.filter(function (x) { return x.t === "del"; }).length;
+    var closedN = g.rows.filter(function (x) { return x.closed; }).length;
+    var edited = g.rows.some(function (x) { return x.t === "mod" || x.t === "whole"; });
+    if (dels >= 2) g.flags.push(dels + "行まとめて減った"); else if (dels) g.flags.push("行の削除");
+    if (closedN) g.flags.push("締め済み月");
+    if (b && g.amtB !== g.amtC && (dels || edited)) g.flags.push("金額 ¥" + g.amtB.toLocaleString() + " → ¥" + g.amtC.toLocaleString());
+    if (g.flags.length || (showAll && g.rows.length)) out.push(g);
+  };
+  bk.forEach(function (b, id) { push(b, cur.get(id) || null); });
+  cur.forEach(function (c, id) { if (!bk.has(id)) push(null, c); });
+  return out;
+}
+function ChangeCheckCard({ cases, horses, farms, drugsMaster, closedMonths, onOpenCase, onFix, currentVet }) {
+  const E = React.createElement;
+  const today = todayJST();
+  const [bkList, setBkList] = useState(null);
+  const [base, setBase] = useState("");
+  const [bk, setBk] = useState(null);
+  const [err, setErr] = useState("");
+  const [open, setOpen] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [ack, setAck] = useState({});
+  const [devs, setDevs] = useState({});
+  const [meta, setMeta] = useState({});
+  React.useEffect(() => {
+    if (!FIREBASE_ENABLED || !firebaseDB) return;
+    firebaseDB.collection("backups").orderBy("createdAt", "desc").limit(10).get().then(q => {
+      const ids = q.docs.map(d => d.id).filter(id => /^backup_\d{4}-\d{2}-\d{2}$/.test(id));
+      setBkList(ids);
+      const prev = ids.find(id => id.slice(7) < today) || ids[ids.length - 1] || "";   // 前日（今日より前で一番新しい）
+      setBase(b => b || prev);
+    }).catch(e => setErr("バックアップの一覧を読めませんでした: " + (e.message || e)));
+    const u1 = firebaseDB.collection(SYNC_COLLECTION).doc("changeAck").onSnapshot(d => setAck(d.exists ? (d.data().items || {}) : {}), () => {});
+    const u2 = firebaseDB.collection(SYNC_COLLECTION).doc("devices").onSnapshot(d => setDevs(d.exists ? (d.data().items || {}) : {}), () => {});
+    return () => { u1(); u2(); };
+  }, []);
+  React.useEffect(() => {
+    if (!base) return; setBk(null); setErr("");
+    const t = setTimeout(() => ccLoadBackup(base).then(setBk).catch(e => setErr("バックアップを読めませんでした: " + (e.message || e))), 300);
+    return () => clearTimeout(t);
+  }, [base]);
+  const groups = React.useMemo(() => bk ? ccDiff(bk.cases, cases, farms, horses, closedMonths, drugsMaster, showAll) : [], [bk, cases, showAll, closedMonths]);
+  const keyOf = g => g.id + "@" + (g.c ? (g.c.updatedAt || "") + ":" + ((g.c[g.rk] || []).length) : "del");
+  const pending = groups.filter(g => !ack[keyOf(g)]);
+  // 「誰の端末で・いつ」：カルテのドキュメントの _updatedBy・_updatedAt（削除は _deletedAt）
+  React.useEffect(() => {
+    if (!FIREBASE_ENABLED || !firebaseDB) return;
+    pending.slice(0, 40).forEach(g => {
+      if (meta[g.id]) return;
+      firebaseDB.collection("cases").doc(String(g.id)).get().then(d => { const x = d.data() || {}; const ts = x._deletedAt || x._updatedAt; setMeta(m => Object.assign({}, m, { [g.id]: { by: x._updatedBy || "", at: ts && ts.toDate ? ts.toDate().toISOString() : "" } })); }).catch(() => {});
+    });
+  }, [pending.length, bk]);
+  const fmt = iso => { const d = new Date(iso); return isNaN(d) ? "" : (d.getMonth() + 1) + "/" + d.getDate() + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+  const whoDev = id => { if (!id) return "不明"; const d = devs[id]; const tail = String(id).slice(-6); return (d ? (d.vet || "?") + "・" + (d.kind || "") : "未登録の端末") + "（" + tail + "）" + (id === _deviceId ? "＝この端末" : ""); };
+  const doAck = g => { if (!FIREBASE_ENABLED || !firebaseDB) return; const o = {}; o[keyOf(g)] = { at: new Date().toISOString(), by: currentVet || "", dev: _deviceId }; firebaseDB.collection(SYNC_COLLECTION).doc("changeAck").set({ items: o }, { merge: true }); };
+  const nameOf = c => { const h = horses.find(x => x.id === c.horseId); const f = farms.find(x => x.id === (c.farmId || (h && h.farmId))); return (f ? f.name : "") + "／" + (h ? h.name : "不明"); };
+  const desc = (g, r) => trashRowDesc(g.rk, r, drugsMaster);
+  const fixBtn = (label, op, msg) => E("button", { className: "btn btn-sm btn-secondary", style: { fontSize: 11, padding: "2px 8px", color: "#b45309", borderColor: "#fcd34d" }, onClick: () => { if (confirm(msg + "\n\nバックアップ（" + base.slice(7) + "）の内容に戻します。よろしいですか？")) onFix(op); } }, label);
+  if (!FIREBASE_ENABLED) return null;
+  const n = pending.length;
+  return E("div", { className: "card", style: { marginBottom: 16, padding: "10px 14px", border: n ? "2px solid #f59e0b" : "1px solid #e5e7eb", background: n ? "#fffbeb" : "#fff" } },
+    E("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", cursor: "pointer" }, onClick: () => setOpen(!open) },
+      E("span", { style: { fontWeight: 800, fontSize: 15, color: n ? "#b45309" : "#374151" } }, "🔎 変更チェック"),
+      n ? E("span", { style: { background: "#dc2626", color: "#fff", borderRadius: 12, padding: "1px 10px", fontWeight: 800, fontSize: 13 } }, n + "件 確認してください") :
+        E("span", { style: { fontSize: 12, color: bk ? "#16a34a" : "#9ca3af" } }, err ? "" : bk ? "✓ 気になる変更はありません" : "比べています…"),
+      E("span", { style: { fontSize: 11, color: "#6b7280" } }, base ? "比べる基準：" + base.slice(7) + " の自動バックアップ" + (bk && bk.at ? "（" + fmt(bk.at) + "）" : "") : ""),
+      E("span", { style: { marginLeft: "auto", fontSize: 12, color: "#1B4F8A" } }, open ? "▲ 閉じる" : "▼ 開く")),
+    err ? E("div", { style: { fontSize: 12, color: "#dc2626", marginTop: 6 } }, err) : null,
+    open ? E("div", { style: { marginTop: 10 } },
+      E("div", { style: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8, fontSize: 12 } },
+        E("span", { style: { color: "#6b7280" } }, "基準の日："),
+        (bkList || []).map(id => E("button", { key: id, onClick: () => setBase(id), className: "tab-btn " + (base === id ? "active" : ""), style: { padding: "2px 8px", fontSize: 11 } }, id.slice(12).replace("-", "/"))),
+        E("label", { style: { marginLeft: 8, display: "inline-flex", gap: 4, alignItems: "center", cursor: "pointer" } }, E("input", { type: "checkbox", checked: showAll, onChange: e => setShowAll(e.target.checked) }), "新しく足しただけの入力も表示")),
+      E("div", { style: { fontSize: 11, color: "#6b7280", marginBottom: 8 } }, "出すもの：消えた行・カルテ／締め済み月の行の追加・変更・削除／行の変更・削除で金額が変わったカルテ。普通に新しい診療を足しただけのものは出しません。「OK」で確認済みにすると全端末で消えます（その後また変わればもう一度出ます）。"),
+      !pending.length ? E("div", { style: { padding: 12, color: "#16a34a", fontSize: 13 } }, bk ? "確認が必要な変更はありません" : "読み込み中…") :
+      pending.map(g => {
+        const c = g.c || g.b, m = meta[g.id] || {};
+        return E("div", { key: g.id, style: { background: "#fff", border: "1px solid #fde68a", borderRadius: 8, padding: "8px 10px", marginBottom: 8 } },
+          E("div", { style: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" } },
+            E("b", { style: { fontSize: 14, cursor: g.c ? "pointer" : "default", textDecoration: g.c ? "underline" : "none" }, onClick: () => g.c && onOpenCase && onOpenCase(g.c) }, nameOf(c)),
+            E("span", { style: { fontSize: 12, color: "#6b7280" } }, (c.type || "") + "カルテ" + (c.diagnosis ? "「" + c.diagnosis + "」" : "")),
+            g.flags.map(f => E("span", { key: f, style: { fontSize: 11, fontWeight: 700, color: /締め|まとめて|ごと/.test(f) ? "#fff" : "#92400e", background: /締め|まとめて|ごと/.test(f) ? "#dc2626" : "#fef3c7", borderRadius: 4, padding: "1px 6px" } }, f)),
+            E("span", { style: { fontSize: 11, color: "#6b7280" } }, "最後に変えた端末：" + whoDev(m.by) + (m.at ? "・" + fmt(m.at) : "")),
+            E("span", { style: { marginLeft: "auto", display: "flex", gap: 6 } },
+              !g.c ? fixBtn("カルテを元に戻す", { t: "addCase", c: g.b }, nameOf(c) + " のカルテを元に戻します") : null,
+              g.c && g.b && g.rk === null ? fixBtn("前の内容に戻す", { t: "replaceCase", c: g.b }, nameOf(c) + " のカルテを前の内容に戻します") : null,
+              E("button", { className: "btn btn-sm btn-primary", style: { fontSize: 11, padding: "2px 10px" }, onClick: () => doAck(g) }, "OK（確認済み）"))),
+          g.rows.length ? E("div", { style: { marginTop: 6 } }, g.rows.map((r, i) => E("div", { key: i, style: { display: "flex", gap: 8, alignItems: "center", fontSize: 12, padding: "3px 0", borderTop: "1px dashed #f3f4f6" } },
+            E("span", { style: { width: 44, fontWeight: 700, color: r.t === "del" ? "#dc2626" : r.t === "add" ? "#2563eb" : "#b45309" } }, r.t === "del" ? "削除" : r.t === "add" ? "追加" : r.t === "mod" ? "変更" : "変更"),
+            r.closed ? E("span", { style: { fontSize: 10, color: "#fff", background: "#dc2626", borderRadius: 3, padding: "0 4px" } }, "締め済み月") : null,
+            E("span", { style: { flex: 1, minWidth: 0 } }, r.t === "del" ? desc(g, r.before) : r.t === "add" ? desc(g, r.after) : r.t === "mod" ? desc(g, r.before) + "　→　" + desc(g, r.after) : "内容が変わりました"),
+            r.t === "del" && g.c ? fixBtn("元に戻す", { t: "addRow", caseId: g.id, rk: g.rk, row: r.before }, desc(g, r.before) + "（" + nameOf(c) + "）") : null,
+            r.t === "mod" ? fixBtn("前に戻す", { t: "setRow", caseId: g.id, rk: g.rk, row: r.before }, desc(g, r.after) + " を\n" + desc(g, r.before) + " に戻します（" + nameOf(c) + "）") : null,
+            r.t === "add" && r.closed ? fixBtn("取り消す", { t: "delRow", caseId: g.id, rk: g.rk, rid: r.after.rid, row: r.after }, desc(g, r.after) + " を取り消します（ゴミ箱に入ります）（" + nameOf(c) + "）") : null))) : null);
+      })) : null);
+}
 function caseBelongsToFarm(c, farmId, farmHorseIds){ if (c && c.farmId) return Number(c.farmId) === Number(farmId); return !!(c && c.horseId && farmHorseIds && farmHorseIds.has(c.horseId)); }
 function visitInPeriod(c, v, start, end){ if (!v || !v.date) return false; if (c && c.draft) return false; /* AI下書きは確定するまで請求に載せない */ if (c && c.source === "FM" && c.type === "一般") { var d = c.openDate || ""; return d >= start && d <= end; } return v.date >= start && v.date <= end; }
 function calcCaseTotal(c,dm){
@@ -12088,6 +12248,7 @@ function PurchaseHistoryPage({ purchaseHistory, onUpdateHistory, drugsMaster, ca
 
 // ═══════════════ DASHBOARD ═══════════════
 function DashboardPage({
+  changeCheck,
   onNav,
   cases,
   horses,
@@ -12168,7 +12329,7 @@ function DashboardPage({
     if (c.type === "\u7E41\u6B96") return (c.findings || []).some(f => f.date === todayStr);
     return c.openDate === todayStr;
   });
-  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+  return /*#__PURE__*/React.createElement("div", null, changeCheck || null, /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       justifyContent: "space-between",
@@ -15515,6 +15676,32 @@ function App() {
     return true;
   };
   React.useEffect(() => { window.__trashRestore = restoreTrash; });
+  // 2026-12-20 変更チェックの「元に戻す」（バックアップの内容に戻す）
+  const changeFix = op => {
+    const now = new Date().toISOString();
+    if (op.t === "addCase") {
+      setCases(p => p.some(x => x.id === op.c.id) ? p : [...p, Object.assign({}, op.c, { updatedAt: now })]);
+      showToast("カルテを元に戻しました"); return;
+    }
+    if (op.t === "replaceCase") { setCases(p => p.map(x => x.id === op.c.id ? Object.assign({}, op.c, { updatedAt: now }) : x)); showToast("前の内容に戻しました"); return; }
+    let changed = null;
+    setCases(p => p.map(x => {
+      if (x.id !== op.caseId) return x;
+      let rows = (x[op.rk] || []).slice();
+      if (op.t === "addRow") rows.push(Object.assign({}, op.row, { rid: newRowId(), seq: Date.now() }));
+      else if (op.t === "setRow") rows = rows.map(r => r && r.rid === op.row.rid ? Object.assign({}, op.row) : r);
+      else if (op.t === "delRow") rows = rows.filter(r => !(r && r.rid === op.rid));
+      changed = Object.assign({}, x, { [op.rk]: rows.sort(_rowSort(op.rk)), updatedAt: now });
+      return changed;
+    }));
+    if (op.t === "delRow") {
+      const c = cases.find(x => x.id === op.caseId) || {};
+      trashWrite({ tid: trashNewId(), kind: "row", rk: op.rk, caseId: op.caseId, caseType: c.type || "", row: op.row, label: trashRowDesc(op.rk, op.row, drugsMaster), who: trashCaseLabel(c).who, at: now, by: currentVet || "", dev: _deviceId });
+    }
+    setTimeout(() => { if (changed && editingCase && editingCase.id === op.caseId) setEditingCase(changed); }, 0);
+    showToast(op.t === "addRow" ? "行を元に戻しました" : op.t === "setRow" ? "前の内容に戻しました" : "取り消しました（ゴミ箱に入っています）");
+  };
+  React.useEffect(() => { const t = setTimeout(() => ccRegisterDevice(currentVet), 4000); return () => clearTimeout(t); }, [currentVet]);
   // ゴミ箱の中身（全端末共通）。30日を過ぎたものは自動で完全削除
   const [trashItems, setTrashItems] = useState([]);
   React.useEffect(() => {
@@ -15541,6 +15728,7 @@ function App() {
     switch (page) {
       case "dashboard":
         return /*#__PURE__*/React.createElement(DashboardPage, {
+          changeCheck: React.createElement(ChangeCheckCard, { cases: cases, horses: horses, farms: farms, drugsMaster: drugsMaster, closedMonths: closedMonths, onOpenCase: openCase, onFix: changeFix, currentVet: currentVet }),
           onNav: setPage,
           cases: cases,
           horses: horses,
@@ -15900,6 +16088,7 @@ function App() {
         });
       default:
         return /*#__PURE__*/React.createElement(DashboardPage, {
+          changeCheck: React.createElement(ChangeCheckCard, { cases: cases, horses: horses, farms: farms, drugsMaster: drugsMaster, closedMonths: closedMonths, onOpenCase: openCase, onFix: changeFix, currentVet: currentVet }),
           onNav: setPage,
           cases: cases,
           horses: horses,
