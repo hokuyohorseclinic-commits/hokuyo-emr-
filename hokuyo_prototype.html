@@ -14847,14 +14847,15 @@ function npWd(ds) { return "日月火水木金土".charAt(cdOf(ds).getDay()); }
 function npNorm(s) { return String(s || "").normalize("NFKC").replace(/有限会社|株式会社|合同会社|\((有|株|同)\)/g, "").replace(/[\s・()（）]/g, ""); }
 function npYen(n) { return Number(n || 0).toLocaleString("ja-JP"); }
 function npLocalDate(iso) { if (!iso) return ""; var d = new Date(iso); return isNaN(d) ? "" : new Date(d.getTime() + 9 * 3600000).toISOString().slice(0, 10); }
-// 予定の文字から牧場を探す（牧場名がそのまま入っているか、最初のほうの言葉が牧場名の頭と同じとき）
+// 予定の文字から牧場を探す（牧場名がそのまま入っているか、言葉の頭が牧場名の頭と同じとき。「服部ワクチン」→服部牧場、「キクチ去勢」→キクチ…）
+function npHead(a, b) { var i = 0; while (i < a.length && i < b.length && a.charAt(i) === b.charAt(i)) i++; return i >= (/^[一-龠々]{2}/.test(a) ? 2 : 3); }
 function npPlanFarms(text, farms) {
   var toks = String(text || "").normalize("NFKC").split(/[\s・、,]+/).map(npNorm).filter(function (x) { return x.length >= 2; });
   var all = npNorm(text), names = {}, ids = {};
   NP_ALIAS.forEach(function (g) { if (g.some(function (n) { return all.indexOf(npNorm(n)) >= 0; })) g.forEach(function (n) { names[npNorm(n)] = 1; }); });
   (farms || []).forEach(function (f) {
     var n = npNorm(f.name); if (n.length < 2) return;
-    if (all.indexOf(n) >= 0 || names[n] || toks.some(function (t) { return n.indexOf(t) === 0; })) ids[f.id] = 1;
+    if (all.indexOf(n) >= 0 || names[n] || toks.some(function (t) { return n.indexOf(t) === 0 || npHead(t, n); })) ids[f.id] = 1;
   });
   return ids;
 }
@@ -14951,11 +14952,12 @@ function NippoPage(props) {
   var plans = React.useMemo(function () {
     var out = [];
     cal.list.forEach(function (x) {
-      if (/^☑/.test(x.t || "") || /休み|休診|学会|会議|講習/.test(x.t || "")) return;
+      if (/^☑/.test(x.t || "") || /休み|休診|学会|会議|講習|歳暮|挨拶|あいさつ|忘年会|新年会|打合せ|打ち合わせ/.test(x.t || "")) return;
       var rest = calRest(x).replace(/🛡/g, "").trim(), w = calWhoEv(x), ids = npPlanFarms(rest, props.farms);
       for (var d = x.sd; d <= (x.ed || x.sd); d = cShift(d, 1)) {
         if (d < from7 || d > today) continue;
         var hit = recent.filter(function (r) { return r.date === d && ids[r.farmId]; });
+        if (out.some(function (o) { return o.d === d && o.text === rest && (x.a || o.st === (x.st || "") || d < today); })) continue;   // 同じ日の同じ予定は1つにまとめる
         out.push({ key: (x.id + "_" + d).replace(/[^A-Za-z0-9_-]/g, "_"), d: d, a: x.a, st: x.st || "", text: rest, who: w ? w.who : "", farm: Object.keys(ids).length > 0, hit: hit.length, draft: hit.length > 0 && hit.every(function (r) { return r.draft; }) });
       }
     });
@@ -14974,7 +14976,7 @@ function NippoPage(props) {
     var nm = [f && f.name, h && h.name].filter(Boolean).join(" ");
     if (byWho(npVet((fs[0] && fs[0].vet) || c.vet))) kar.push({ key: "c" + c.id, d: d, text: nm || c.type + "カルテ", meta: ["未確定", c.diagnosis, ago(d), npVet((fs[0] && fs[0].vet) || c.vet)], act: "確定", go: function () { if (confirm(nm + "「" + (c.diagnosis || c.type) + "」を確定しますか？\n確定すると請求に載ります。")) props.onConfirmDraft(c); }, see: function () { props.onOpenCase(c); } });
   });
-  plans.forEach(function (p) { if (p.d < today && p.farm && !p.hit && !skip[p.key] && planWho(p)) kar.push({ key: "p" + p.key, d: p.d, text: p.text, meta: ["カルテがない", ago(p.d), p.who], act: "カルテ不要", go: function () { npSet("skips", p.key, { at: new Date().toISOString(), by: me }); } }); });
+  plans.forEach(function (p) { if (p.d < today && p.farm && !p.hit && !skip[p.key] && planWho(p)) kar.push({ key: "p" + p.key, d: p.d, text: p.text, meta: [hoMD(p.d) + "の予定", "カルテがない", p.who], act: "カルテ不要", go: function () { npSet("skips", p.key, { at: new Date().toISOString(), by: me }); } }); });
   var nMemo = (props.memos || []).filter(function (m) { return m.status !== "処理済" && m.status !== "削除"; });
   if (nMemo.length) kar.push({ key: "memo", d: nMemo.map(function (m) { return m.date || ""; }).sort()[0], text: "診療メモ " + nMemo.length + "件", meta: ["まだカルテになっていない"], act: "見る", go: function () { props.onNav("dashboard"); } });
   var finish = function (id, done) { props.onUpdateTodos(function (p) { return (p || []).map(function (t) { return t.id === id ? Object.assign({}, t, { done: done, doneAt: done ? new Date().toISOString() : "" }) : t; }); }); };
@@ -15030,7 +15032,7 @@ function NippoPage(props) {
   var planBox = isDay && date === today && cal.st !== "none" ? E("div", { style: { paddingBottom: 26 } }, E("div", { className: "np-h" }, E("h2", null, "今日の予定"), E("span", { className: "np-note" }, "カレンダーから自動で並びます")),
     tp.length ? tp.map(function (p) {
       var st = !p.farm ? ["", ""] : p.draft ? ["未確定", "#a8401c"] : p.hit ? ["カルテあり", "#0b6e6a"] : ["カルテはまだ", "#52657a"];
-      return E("div", { key: p.key, style: { display: "flex", alignItems: "center", gap: 12, minHeight: 46, borderBottom: "1px solid #d9e1e8" } }, E("b", { style: { width: 46, flexShrink: 0, fontSize: 15 } }, p.a ? "終日" : p.st), mk(p.who), E("span", { style: { flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, p.text), E("b", { style: { fontSize: 14, color: st[1], whiteSpace: "nowrap" } }, st[0]));
+      return E("div", { key: p.key, style: { display: "flex", alignItems: "center", gap: 12, minHeight: 46, borderBottom: "1px solid #d9e1e8" } }, E("b", { style: { width: 46, flexShrink: 0, fontSize: 15 } }, p.a ? "終日" : p.st), p.who ? mk(p.who) : null, E("span", { style: { flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, p.text), E("b", { style: { fontSize: 14, color: st[1], whiteSpace: "nowrap" } }, st[0]));
     }) : E("p", { className: "np-note", style: { padding: "14px 0" } }, cal.st === "load" ? "読み込んでいます" : cal.st === "err" ? "カレンダーを読み込めませんでした" : "予定はありません")) : null;
   // ── 書く欄 ──
   var add = function () {
