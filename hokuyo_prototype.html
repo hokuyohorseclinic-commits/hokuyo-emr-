@@ -14857,6 +14857,7 @@ function npPlanFarms(text, farms) {
     var n = npNorm(f.name); if (n.length < 2) return;
     if (all.indexOf(n) >= 0 || names[n] || toks.some(function (t) { return n.indexOf(t) === 0 || npHead(t, n); })) ids[f.id] = 1;
   });
+  NP_ALIAS.forEach(function (g) { var l = (farms || []).filter(function (f) { return g.some(function (n) { return npNorm(n) === npNorm(f.name); }); }); if (l.some(function (f) { return ids[f.id]; })) l.forEach(function (f) { ids[f.id] = 1; }); });
   return ids;
 }
 function npVisitText(v, dm) {
