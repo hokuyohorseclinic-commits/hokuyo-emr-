@@ -4691,6 +4691,10 @@ function Sidebar({
     icon: "🏠",
     label: "ダッシュボード"
   }, {
+    id: "nippo",
+    icon: "📝",
+    label: "日報"
+  }, {
     id: "general",
     icon: "🩺",
     label: "一般診療",
@@ -14830,6 +14834,237 @@ function SyncBanner({ onOpen }) {
 
 
 // ═══════════════ APP ═══════════════
+// ═══ 2026-12-23 院長指示: 日報（v62）═══
+// ・したこと／売上はカルテから自動で出す（日報には書かない）。書くのは 頼まれごと・買い物・薬の注文・引き継ぎ だけ
+// ・頼まれごとと薬の注文は、ダッシュボードの ToDo と同じもの（薬の注文は kind:"注文"）
+// ・買い物、引き継ぎ、提出、「カルテ不要」は clinicData/nippo に項目ごとに入れる（端末どうしで上書きし合わない）
+// ・カルテのデータは読むだけ。変えるのは「確定」ボタン（ダッシュボードの確定と同じ処理）だけ
+var NP_VIEW = { mode: "day", date: "", who: "" };
+var NP_ALIAS = [["岡田スタッド", "オカダスタッド", "カントリー"], ["谷岡スタッド", "合田"], ["NYS", "ラフメット"]];
+function npVet(v) { return v === "関" ? "關" : (v || "佐藤"); }
+function npMon(ds) { return cShift(ds, -((cdOf(ds).getDay() + 6) % 7)); }
+function npWd(ds) { return "日月火水木金土".charAt(cdOf(ds).getDay()); }
+function npNorm(s) { return String(s || "").normalize("NFKC").replace(/有限会社|株式会社|合同会社|\((有|株|同)\)/g, "").replace(/[\s・()（）]/g, ""); }
+function npYen(n) { return Number(n || 0).toLocaleString("ja-JP"); }
+function npLocalDate(iso) { if (!iso) return ""; var d = new Date(iso); return isNaN(d) ? "" : new Date(d.getTime() + 9 * 3600000).toISOString().slice(0, 10); }
+// 予定の文字から牧場を探す（牧場名がそのまま入っているか、最初のほうの言葉が牧場名の頭と同じとき）
+function npPlanFarms(text, farms) {
+  var toks = String(text || "").normalize("NFKC").split(/[\s・、,]+/).map(npNorm).filter(function (x) { return x.length >= 2; });
+  var all = npNorm(text), names = {}, ids = {};
+  NP_ALIAS.forEach(function (g) { if (g.some(function (n) { return all.indexOf(npNorm(n)) >= 0; })) g.forEach(function (n) { names[npNorm(n)] = 1; }); });
+  (farms || []).forEach(function (f) {
+    var n = npNorm(f.name); if (n.length < 2) return;
+    if (all.indexOf(n) >= 0 || names[n] || toks.some(function (t) { return n.indexOf(t) === 0; })) ids[f.id] = 1;
+  });
+  return ids;
+}
+function npVisitText(v, dm) {
+  var ts = (v.treatments || []).map(function (t) { return t.name || t.label || ""; }).filter(Boolean);
+  var ds = (v.drugs || []).filter(function (x) { return x.drugId; }).map(function (x) {
+    var d = (dm || []).find(function (m) { return m.id === Number(x.drugId); });
+    return (d ? d.name : (x.name || "薬")) + (x.dose ? " " + x.dose + (x.unit || (d && d.unit) || "") : "");
+  });
+  return [ts.join("、"), ds.join("、")].filter(Boolean).join("／");
+}
+// カルテ全部を「1回の診療＝1行」にする
+function npRows(cases, horses, farms, dm, from, to) {
+  var hb = {}, fb = {}, out = [];
+  (horses || []).forEach(function (h) { hb[h.id] = h; }); (farms || []).forEach(function (f) { fb[f.id] = f; });
+  (cases || []).forEach(function (c) {
+    if (!c || c.archived || c._deleted) return;
+    var h = hb[c.horseId], f = fb[c.farmId] || (h && fb[h.farmId]) || null;
+    var push = function (date, vet, what, amt, draft, key) {
+      if (!date || date < from || date > to) return;
+      out.push({ key: c.id + ":" + key, c: c, date: date, vet: npVet(vet || c.vet), farm: f ? f.name : "牧場なし", farmId: f ? f.id : null, horse: h ? h.name : (c.horseName || ""), what: what || "記録なし", amt: Number(amt) || 0, draft: !!draft, type: c.type });
+    };
+    if (c.type === "一般") (c.visits || []).forEach(function (v, i) { if (v.date >= from && v.date <= to) push(v.date, v.vet, [c.diagnosis, npVisitText(v, dm)].filter(Boolean).join("　"), calcVisitTotal(v, dm), c.draft, v.rid || i); });
+    else if (c.type === "繁殖") (c.findings || []).forEach(function (r, i) { if (r.date >= from && r.date <= to) push(r.date, r.vet, trashRowDesc("findings", r, dm).replace(/^\S+ /, ""), calcBreedingVisitTotal(r, INIT_BREEDING_TREATMENTS), c.draft || r.draft, r.rid || i); });
+    else if (c.type === "薬事") push(c.openDate, c.vet, "薬を渡した　" + (c.pharmaItems || []).map(function (x) { var d = (dm || []).find(function (m) { return m.id === Number(x.drugId); }); var q = x.dose != null ? x.dose : x.qty; return (d ? d.name : (x.name || "")) + (q ? " " + q + (x.unit || (d && d.unit) || "") : ""); }).filter(Boolean).join("、"), (c.pharmaItems || []).reduce(function (s, x) { return s + (Number(x.price) || 0); }, 0), c.draft, "p");
+  });
+  return out.sort(function (a, b) { return a.date.localeCompare(b.date); });
+}
+// ── 日報だけの記録（買い物・引き継ぎ・提出・カルテ不要）──
+function npDoc() { return typeof FIREBASE_ENABLED !== "undefined" && FIREBASE_ENABLED && firebaseDB ? firebaseDB.collection(SYNC_COLLECTION).doc("nippo") : null; }
+function npLocal() { try { return JSON.parse(localStorage.getItem("hokuyo_nippo_local") || "{}") || {}; } catch (e) { return {}; } }
+function npSet(group, key, val) {
+  var ref = npDoc(), o = {}; o[group] = {}; o[group][key] = val;
+  if (!ref) { var l = npLocal(); l[group] = Object.assign({}, l[group], o[group]); localStorage.setItem("hokuyo_nippo_local", JSON.stringify(l)); window.dispatchEvent(new Event("hokuyo-nippo")); return Promise.resolve(); }
+  return ref.set(o, { merge: true }).catch(function (e) { showToast("日報を保存できませんでした（" + (e.message || e) + "）", "warn"); });
+}
+function npDel(group, key) {
+  var ref = npDoc();
+  if (!ref) { var l = npLocal(); if (l[group]) delete l[group][key]; localStorage.setItem("hokuyo_nippo_local", JSON.stringify(l)); window.dispatchEvent(new Event("hokuyo-nippo")); return Promise.resolve(); }
+  return ref.update(new firebase.firestore.FieldPath(group, key), firebase.firestore.FieldValue.delete()).catch(function (e) { showToast("消せませんでした（" + (e.message || e) + "）", "warn"); });
+}
+function npNote(props) {   // 引き継ぎの欄（入力中に他の端末の内容で書き換えない）
+  var E = React.createElement, a = React.useState(props.value || ""), t = a[0], setT = a[1];
+  var foc = React.useRef(false), tm = React.useRef(null), last = React.useRef(props.value || "");
+  React.useEffect(function () { if (!foc.current && !tm.current) { setT(props.value || ""); last.current = props.value || ""; } }, [props.value]);
+  var flush = function (v) { if (tm.current) { clearTimeout(tm.current); tm.current = null; } if (v !== last.current) { last.current = v; props.onSave(v); } };
+  var cur = React.useRef(t); cur.current = t;
+  React.useEffect(function () { return function () { flush(cur.current); }; }, []);
+  return E("textarea", { id: props.id, rows: 4, value: t, className: "np-in", style: { height: "auto", padding: "10px 12px", lineHeight: 1.6, resize: "vertical" },
+    onFocus: function () { foc.current = true; }, onBlur: function () { foc.current = false; flush(t); },
+    onChange: function (e) { var v = e.target.value; setT(v); if (tm.current) clearTimeout(tm.current); tm.current = setTimeout(function () { tm.current = null; flush(v); }, 1500); } });
+}
+var NP_CSS = ".np{color:#14283c;font-size:16px;line-height:1.6}.np h1,.np h2,.np h3,.np p{margin:0}.np button{font-family:inherit;cursor:pointer}.np button:focus-visible,.np .np-in:focus-visible{outline:3px solid #20a6a2;outline-offset:2px}"
+  + ".np-pill{min-width:64px;height:44px;padding:0 16px;border-radius:22px;border:1px solid #9fb2bf;background:#fff;color:#14283c;font-size:16px;font-weight:700}.np-on{background:#0b6e6a!important;border-color:#0b6e6a!important;color:#fff!important}"
+  + ".np-left{background:#14283c;color:#fff;border-radius:14px;padding:20px 24px 22px;margin:18px 0 26px}.np-left .np-sub{font-size:14px;color:#c5d3df}.np-g3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:20px clamp(18px,2.8vw,36px);padding-top:14px}"
+  + ".np-li{display:flex;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid #34495e}.np-act{flex-shrink:0;height:44px;padding:0 10px;border:1px solid #8fa3b5;border-radius:8px;background:transparent;color:#fff;font-size:15px;font-weight:700}.np-txt{border:0;background:transparent;padding:0;font-size:inherit;color:inherit;text-align:left;line-height:1.45}"
+  + ".np-cols{display:flex;flex-wrap:wrap;gap:32px clamp(24px,3.5vw,48px);align-items:flex-start}.np-main{flex:999 1 420px;min-width:0}.np-side{flex:1 1 290px;min-width:0;background:#e2f0ef;border-radius:14px;padding:20px;box-sizing:border-box;display:flex;flex-direction:column;gap:14px}"
+  + ".np-h{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 16px;padding-bottom:10px;border-bottom:2px solid #14283c}.np-h h2,.np-side h2{font-size:19px;font-weight:700}.np-note{font-size:14px;color:#52657a}"
+  + ".np-m{flex-shrink:0;width:30px;height:26px;border-radius:6px;font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:center;background:#dbe7f3;color:#14283c}.np-m.k{background:#14283c;color:#fff}"
+  + ".np-dr{margin-left:10px;font-size:13px;font-weight:700;color:#a8401c;background:#fdeee6;border-radius:4px;padding:2px 8px;white-space:nowrap}.np-row{display:flex;gap:10px;align-items:flex-start;width:100%;min-height:36px;padding:4px 0;border:0;background:transparent;text-align:left;color:inherit;font-size:15px;line-height:1.5}.np-row:hover{background:#f1f6f8}"
+  + ".np-in{width:100%;height:48px;box-sizing:border-box;border:1px solid #9fb2bf;border-radius:8px;padding:0 12px;font-size:16px;background:#fff;color:#14283c;font-family:inherit}.np-in::placeholder{color:#5d6f80;opacity:1}.np-ar{width:44px;height:44px;border:1px solid #c3ced9;border-radius:8px;background:#fff;color:#14283c;font-size:20px;line-height:1}.np-link{height:44px;padding:0 10px;border:0;background:transparent;color:#0b6e6a;font-size:15px;font-weight:700}"
+  + ".np-big{font-size:28px;font-weight:700;line-height:1.3}.np-big span{font-size:16px;font-weight:500}.np-send{height:52px;border:0;border-radius:10px;background:#14283c;color:#fff;font-size:17px;font-weight:700}";
+function NippoPage(props) {
+  var E = React.createElement, today = todayJST(), dm = props.drugsMaster || [], todos = Array.isArray(props.todos) ? props.todos : [];
+  var me = npVet(props.currentVet), other = me === "佐藤" ? "關" : "佐藤";
+  var s1 = React.useState(NP_VIEW.mode), mode = s1[0], setMode = s1[1];
+  var s2 = React.useState(NP_VIEW.date || today), date = s2[0], setDate = s2[1];
+  var s3 = React.useState(NP_VIEW.who || "全員"), who = s3[0], setWho = s3[1];
+  var s4 = React.useState("頼まれごと"), kind = s4[0], setKind = s4[1];
+  var s5 = React.useState(""), text = s5[0], setText = s5[1];
+  var s6 = React.useState({}), open = s6[0], setOpen = s6[1];
+  var s7 = React.useState({}), nd = s7[0], setNd = s7[1];
+  var s8 = React.useState({ st: "load", list: [] }), cal = s8[0], setCal = s8[1];
+  NP_VIEW.mode = mode; NP_VIEW.date = date === today ? "" : date; NP_VIEW.who = who;
+  React.useEffect(function () {
+    var ref = npDoc(), f = function () { setNd(npLocal()); };
+    if (ref) return ref.onSnapshot(function (d) { setNd(d.exists ? d.data() || {} : {}); }, function (e) { showToast("日報の記録を読み込めませんでした（" + (e.message || e) + "）", "warn"); });
+    f(); window.addEventListener("hokuyo-nippo", f); return function () { window.removeEventListener("hokuyo-nippo", f); };
+  }, []);
+  var cfg = props.calCfg || {}, from7 = cShift(today, -7);
+  React.useEffect(function () {
+    var live = true;
+    if (!cfg.url || !cfg.token) { setCal({ st: "none", list: [] }); return; }
+    calApiCall(cfg, { action: "list", from: from7, to: today }).then(function (q) { if (live) setCal({ st: "ok", list: q.events || [] }); }).catch(function () { if (live) setCal({ st: "err", list: [] }); });
+    return function () { live = false; };
+  }, [cfg.url, cfg.token, today]);
+  var wk = npMon(date), end = cShift(wk, 6), isDay = mode === "day";
+  var rows = React.useMemo(function () { return npRows(props.cases, props.horses, props.farms, dm, wk, end); }, [props.cases, props.horses, props.farms, dm, wk]);
+  var recent = React.useMemo(function () { return npRows(props.cases, props.horses, props.farms, dm, from7, today); }, [props.cases, props.horses, props.farms, dm, today]);
+  var byWho = function (v) { return who === "全員" || v === who; };
+  var shown = rows.filter(function (r) { return byWho(r.vet) && (!isDay || r.date === date); });
+  var ago = function (d) { var n = d ? hoDays(d, today) : null; return n == null ? "" : n <= 0 ? "今日" : n === 1 ? "昨日から" : n + "日前から"; };
+  // ── 予定とカルテの照らし合わせ ──
+  var plans = React.useMemo(function () {
+    var out = [];
+    cal.list.forEach(function (x) {
+      if (/^☑/.test(x.t || "") || /休み|休診|学会|会議|講習/.test(x.t || "")) return;
+      var rest = calRest(x).replace(/🛡/g, "").trim(), w = calWhoEv(x), ids = npPlanFarms(rest, props.farms);
+      for (var d = x.sd; d <= (x.ed || x.sd); d = cShift(d, 1)) {
+        if (d < from7 || d > today) continue;
+        var hit = recent.filter(function (r) { return r.date === d && ids[r.farmId]; });
+        out.push({ key: (x.id + "_" + d).replace(/[^A-Za-z0-9_-]/g, "_"), d: d, a: x.a, st: x.st || "", text: rest, who: w ? w.who : "", farm: Object.keys(ids).length > 0, hit: hit.length, draft: hit.length > 0 && hit.every(function (r) { return r.draft; }) });
+      }
+    });
+    return out;
+  }, [cal, recent, props.farms, today]);
+  var planWho = function (p) { return who === "全員" || !p.who || p.who === "クリニック" || p.who === who; };
+  var skip = nd.skips || {};
+  // ── やり残し ──
+  var hb = {}; (props.horses || []).forEach(function (h) { hb[h.id] = h; });
+  var kar = [];
+  (props.cases || []).forEach(function (c) {
+    if (!c || c.archived || c._deleted) return;
+    var fs = (c.findings || []).filter(function (f) { return f.draft; });
+    if (!c.draft && !fs.length) return;
+    var d = fs.length ? fs[0].date : ((c.visits || [])[0] || {}).date || c.openDate || "", h = hb[c.horseId], f = (props.farms || []).find(function (x) { return x.id === (c.farmId || (h && h.farmId)); });
+    var nm = [f && f.name, h && h.name].filter(Boolean).join(" ");
+    if (byWho(npVet((fs[0] && fs[0].vet) || c.vet))) kar.push({ key: "c" + c.id, d: d, text: nm || c.type + "カルテ", meta: ["未確定", c.diagnosis, ago(d), npVet((fs[0] && fs[0].vet) || c.vet)], act: "確定", go: function () { if (confirm(nm + "「" + (c.diagnosis || c.type) + "」を確定しますか？\n確定すると請求に載ります。")) props.onConfirmDraft(c); }, see: function () { props.onOpenCase(c); } });
+  });
+  plans.forEach(function (p) { if (p.d < today && p.farm && !p.hit && !skip[p.key] && planWho(p)) kar.push({ key: "p" + p.key, d: p.d, text: p.text, meta: ["カルテがない", ago(p.d), p.who], act: "カルテ不要", go: function () { npSet("skips", p.key, { at: new Date().toISOString(), by: me }); } }); });
+  var nMemo = (props.memos || []).filter(function (m) { return m.status !== "処理済" && m.status !== "削除"; });
+  if (nMemo.length) kar.push({ key: "memo", d: nMemo.map(function (m) { return m.date || ""; }).sort()[0], text: "診療メモ " + nMemo.length + "件", meta: ["まだカルテになっていない"], act: "見る", go: function () { props.onNav("dashboard"); } });
+  var finish = function (id, done) { props.onUpdateTodos(function (p) { return (p || []).map(function (t) { return t.id === id ? Object.assign({}, t, { done: done, doneAt: done ? new Date().toISOString() : "" }) : t; }); }); };
+  var tdWho = function (t) { return who === "全員" || !t.to || t.to === "全員" || npVet(t.to) === who; };
+  var later = 0, tdList = function (order) {
+    return todos.filter(function (t) { return !t.done && (t.kind === "注文") === order && tdWho(t); }).filter(function (t) { if (!order && t.due && t.due > today) { later++; return false; } return true; }).map(function (t) {
+      var d = t.due || npLocalDate(t.createdAt), od = t.due && t.due < today;
+      return { key: t.id, d: d, text: (t.horse ? t.horse + " " : "") + String(t.text || "").replace(/^注文：/, ""), meta: [od ? "期日 " + hoMD(t.due) + " を過ぎた" : t.due ? "今日まで" : ago(d), t.to && t.to !== "全員" ? "→" + t.to : t.by], act: order ? "届いた" : "済んだ", go: function () { finish(t.id, true); } };
+    });
+  };
+  var groups = [["カルテ", kar], ["頼まれごと", tdList(false)], ["届いていない薬", tdList(true)]].map(function (g) { return { name: g[0], items: g[1].sort(function (a, b) { return (a.d || "9").localeCompare(b.d || "9"); }) }; });
+  var nLeft = groups.reduce(function (a, g) { return a + g.items.length; }, 0);
+  var mk = function (v) { return E("span", { className: "np-m" + (v === "關" ? " k" : ""), title: v }, v === "關" ? "關" : v === "佐藤" ? "佐" : "共"); };
+  var leftBox = E("section", { className: "np-left" },
+    E("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "2px 16px" } }, E("h2", { style: { fontSize: 22, fontWeight: 700 } }, nLeft ? "やり残し " + nLeft + "件" : "やり残しはありません"), nLeft ? E("span", { className: "np-sub" }, "古いものから並びます") : null),
+    nLeft ? E("div", { className: "np-g3" }, groups.map(function (g) {
+      var max = open[g.name] ? 999 : 3;
+      return E("div", { key: g.name, style: { minWidth: 0 } },
+        E("div", { style: { display: "flex", gap: 10, alignItems: "baseline", paddingBottom: 6, borderBottom: "1px solid #54687c" } }, E("h3", { style: { fontSize: 16, fontWeight: 700 } }, g.name), E("b", { style: { color: "#8fdcd7" } }, g.items.length)),
+        g.items.length ? null : E("p", { className: "np-sub", style: { padding: "14px 0" } }, "ありません"),
+        g.items.slice(0, max).map(function (t) {
+          return E("div", { key: t.key, className: "np-li" }, E("div", { style: { flex: 1, minWidth: 0, overflowWrap: "anywhere" } },
+            t.see ? E("button", { className: "np-txt", style: { textDecoration: "underline", textUnderlineOffset: 3 }, onClick: t.see }, t.text) : E("div", { style: { lineHeight: 1.45 } }, t.text),
+            E("div", { className: "np-sub" }, t.meta.filter(Boolean).join("　"))), E("button", { className: "np-act", onClick: t.go }, t.act));
+        }),
+        g.items.length > max ? E("button", { className: "np-link", style: { color: "#8fdcd7", padding: 0 }, onClick: function () { var o = {}; o[g.name] = true; setOpen(Object.assign({}, open, o)); } }, "ほか" + (g.items.length - max) + "件も見る") : null,
+        g.name === "頼まれごと" && later ? E("p", { className: "np-sub", style: { paddingTop: 8 } }, "期日が先のもの " + later + "件はダッシュボードにあります") : null);
+    })) : null,
+    cal.st === "err" ? E("p", { className: "np-sub", style: { paddingTop: 10 } }, "カレンダーを読み込めなかったので、カルテがない予定は調べられていません") : null);
+  // ── したこと ──
+  var group = function (l) { var o = []; l.forEach(function (r) { var g = o.find(function (x) { return x.farm === r.farm; }); if (!g) { g = { farm: r.farm, items: [], amt: 0 }; o.push(g); } g.items.push(r); if (!r.draft) g.amt += r.amt; }); return o; };
+  var dr = function (r) { return r.draft ? E("span", { className: "np-dr" }, "未確定") : null; };
+  var toDay = function (d) { setDate(d); setMode("day"); };
+  var dayView = shown.length ? group(shown).map(function (g) {
+    return E("div", { key: g.farm, style: { padding: "14px 0", borderBottom: "1px solid #d9e1e8" } },
+      E("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "baseline", gap: "0 14px", paddingBottom: 6 } }, E("h3", { style: { fontSize: 18, fontWeight: 700 } }, g.farm), E("b", { style: { color: "#0b6e6a" } }, g.items.length + "件"), E("span", { className: "np-note" }, npYen(g.amt) + "円")),
+      E("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(min(100%,340px),1fr))", gap: "2px 24px" } }, g.items.map(function (r) {
+        return E("button", { key: r.key, className: "np-row", onClick: function () { props.onOpenCase(r.c); }, title: "カルテを開く" }, mk(r.vet), E("span", { style: { flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, r.horse ? E("b", { style: { paddingRight: 8 } }, r.horse) : null, E("span", { style: { color: "#3b4f63" } }, r.what), dr(r)));
+      })));
+  }) : E("p", { className: "np-note", style: { padding: "22px 0" } }, date > today ? "まだ先の日です" : "カルテはまだありません");
+  var weekView = [0, 1, 2, 3, 4, 5, 6].map(function (i) {
+    var d = cShift(wk, i), l = shown.filter(function (r) { return r.date === d; }), many = l.length > 4;
+    return E("div", { key: d, style: { display: "flex", gap: 14, padding: "8px 0", borderBottom: "1px solid #d9e1e8" } },
+      E("button", { onClick: function () { toDay(d); }, "aria-label": hoMD(d) + "を1日で見る", style: { width: 72, height: 44, flexShrink: 0, border: 0, padding: 0, background: "transparent", display: "flex", alignItems: "center", gap: 6, color: d === today ? "#0b6e6a" : d > today ? "#5d6f80" : "#14283c" } }, E("span", { style: { fontSize: 26, fontWeight: 700 } }, Number(d.slice(8))), E("span", { style: { fontSize: 15 } }, npWd(d))),
+      E("div", { style: { flex: 1, minWidth: 0, paddingTop: 6 } },
+        l.length ? null : E("span", { className: "np-note" }, d > today ? "" : "カルテなし"),
+        many ? E("div", null, group(l).map(function (g) { var ks = []; g.items.forEach(function (r) { var k = r.what.split("　")[0].split("／")[0]; if (ks.indexOf(k) < 0) ks.push(k); }); return E("div", { key: g.farm, style: { display: "flex", flexWrap: "wrap", gap: "0 12px", alignItems: "baseline", paddingBottom: 4 } }, E("b", null, g.farm), E("b", { style: { color: "#0b6e6a" } }, g.items.length + "件"), E("span", { style: { fontSize: 15, color: "#3b4f63" } }, ks.slice(0, 4).join("、") + (ks.length > 4 ? " など" : ""))); }),
+          E("button", { className: "np-link", style: { border: "1px solid #9fb2bf", borderRadius: 8, background: "#fff", padding: "0 16px", marginTop: 4 }, onClick: function () { toDay(d); } }, l.length + "件をすべて見る"))
+          : l.map(function (r) { return E("button", { key: r.key, className: "np-row", onClick: function () { props.onOpenCase(r.c); }, title: "カルテを開く" }, mk(r.vet), E("span", { style: { flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, E("b", null, r.farm), r.horse ? "　" + r.horse : "", dr(r), E("br"), E("span", { style: { color: "#3b4f63" } }, r.what))); })));
+  });
+  // ── 今日の予定 ──
+  var tp = plans.filter(function (p) { return p.d === today && planWho(p); }).sort(function (a, b) { return (a.a ? "" : a.st).localeCompare(b.a ? "" : b.st); });
+  var planBox = isDay && date === today && cal.st !== "none" ? E("div", { style: { paddingBottom: 26 } }, E("div", { className: "np-h" }, E("h2", null, "今日の予定"), E("span", { className: "np-note" }, "カレンダーから自動で並びます")),
+    tp.length ? tp.map(function (p) {
+      var st = !p.farm ? ["", ""] : p.draft ? ["未確定", "#a8401c"] : p.hit ? ["カルテあり", "#0b6e6a"] : ["カルテはまだ", "#52657a"];
+      return E("div", { key: p.key, style: { display: "flex", alignItems: "center", gap: 12, minHeight: 46, borderBottom: "1px solid #d9e1e8" } }, E("b", { style: { width: 46, flexShrink: 0, fontSize: 15 } }, p.a ? "終日" : p.st), mk(p.who), E("span", { style: { flex: 1, minWidth: 0, overflowWrap: "anywhere" } }, p.text), E("b", { style: { fontSize: 14, color: st[1], whiteSpace: "nowrap" } }, st[0]));
+    }) : E("p", { className: "np-note", style: { padding: "14px 0" } }, cal.st === "load" ? "読み込んでいます" : cal.st === "err" ? "カレンダーを読み込めませんでした" : "予定はありません")) : null;
+  // ── 書く欄 ──
+  var add = function () {
+    var v = text.trim(); if (!v) return;
+    if (kind === "買い物") npSet("buys", "b" + Date.now() + "_" + Math.random().toString(36).slice(2, 6), { text: v, by: me, d: today });
+    else { var t = newTodo({ text: (kind === "薬の注文" ? "注文：" : "") + v, src: "日報" }, me, props.horses); t.kind = kind === "薬の注文" ? "注文" : "頼まれごと"; props.onUpdateTodos(function (p) { return (p || []).concat([t]); }); }
+    setText("");
+  };
+  var dones = todos.filter(function (t) { var d = npLocalDate(t.doneAt); return t.done && d >= wk && d <= end && tdWho(t); }).map(function (t) { return { key: t.id, d: t.doneAt, text: (t.horse ? t.horse + " " : "") + String(t.text || "").replace(/^注文：/, ""), meta: (t.kind === "注文" ? "届いた薬" : "頼まれごと") + "　" + (t.by || ""), un: "戻す", go: function () { finish(t.id, false); } }; });
+  Object.keys(nd.buys || {}).forEach(function (k) { var b = nd.buys[k]; if (b && b.d >= wk && b.d <= end && byWho(b.by)) dones.push({ key: k, d: b.d, text: b.text, meta: "買い物　" + hoMD(b.d) + "　" + b.by, un: "消す", go: function () { if (confirm("「" + b.text + "」を消しますか？")) npDel("buys", k); } }); });
+  dones.sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); });
+  var notes = nd.notes || {}, subs = nd.subs || {}, kMe = wk + "_" + me, kOt = wk + "_" + other, sent = subs[kMe] && subs[kMe].at, sentO = subs[kOt] && subs[kOt].at;
+  var side = E("section", { className: "np-side" },
+    E("div", null, E("h2", null, "カルテにないことを書く"), E("div", { style: { fontSize: 14, color: "#45596c" } }, me + "先生として記録します。終わっていないものは「やり残し」に出ます")),
+    E("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } }, ["頼まれごと", "買い物", "薬の注文"].map(function (k) { return E("button", { key: k, className: "np-pill" + (kind === k ? " np-on" : ""), "aria-pressed": kind === k, style: { flex: "1 1 auto", minWidth: 0, padding: "0 6px", borderRadius: 8, fontSize: 15, whiteSpace: "nowrap" }, onClick: function () { setKind(k); } }, k); })),
+    E("div", { style: { display: "flex", gap: 8 } }, E("input", { className: "np-in", style: { flex: 1, minWidth: 0 }, "aria-label": kind, value: text, placeholder: { "頼まれごと": "誰から、何を", "買い物": "何を、いくら", "薬の注文": "薬の名前と数" }[kind], onChange: function (e) { setText(e.target.value); }, onKeyDown: function (e) { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); add(); } } }), E("button", { className: "np-pill np-on", style: { height: 48, borderRadius: 8 }, onClick: add }, "追加")),
+    E("div", null, E("h3", { style: { fontSize: 16, fontWeight: 700 } }, hoMD(wk) + "の週に済んだこと"), dones.length ? dones.slice(0, open.dones ? 999 : 6).map(function (t) { return E("div", { key: t.key, style: { display: "flex", alignItems: "center", gap: 10, padding: "6px 0", borderBottom: "1px solid #cbdcdc" } }, E("div", { style: { flex: 1, minWidth: 0, lineHeight: 1.5, overflowWrap: "anywhere" } }, t.text, E("div", { style: { fontSize: 14, color: "#45596c" } }, t.meta)), E("button", { className: "np-link", onClick: t.go }, t.un)); }) : E("p", { style: { fontSize: 15, color: "#45596c", padding: "6px 0" } }, "まだありません"),
+      dones.length > 6 && !open.dones ? E("button", { className: "np-link", style: { padding: 0 }, onClick: function () { setOpen(Object.assign({}, open, { dones: true })); } }, "ほか" + (dones.length - 6) + "件も見る") : null),
+    E("div", null, E("label", { htmlFor: "npNote", style: { fontWeight: 700, display: "block", paddingBottom: 6 } }, "来週への引き継ぎ（" + me + "）"), E(npNote, { key: kMe, id: "npNote", value: (notes[kMe] && notes[kMe].t) || "", onSave: function (v) { npSet("notes", kMe, { t: v, at: new Date().toISOString() }); } })),
+    notes[kOt] && notes[kOt].t ? E("div", null, E("b", null, other + "先生の引き継ぎ"), E("p", { style: { whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }, notes[kOt].t)) : null,
+    E("button", { className: "np-send", style: sent ? { background: "#45596c" } : null, onClick: function () { if (sent) { if (confirm("提出を取り消しますか？")) npDel("subs", kMe); } else npSet("subs", kMe, { at: new Date().toISOString() }); } }, sent ? "提出しました（" + hoMD(npLocalDate(sent)) + "）" : hoMD(wk) + "の週を提出する"),
+    E("div", { style: { fontSize: 14, color: "#45596c" } }, other + "先生：" + (sentO ? hoMD(npLocalDate(sentO)) + " に提出" : "まだ提出していません")));
+  var nDraft = shown.filter(function (r) { return r.draft; }).length, farmsN = {}; shown.forEach(function (r) { farmsN[r.farm] = 1; });
+  var stat = function (l, v, u) { return E("div", null, E("div", { className: "np-note" }, l), E("div", { className: "np-big" }, v, E("span", null, " " + u))); };
+  var step = function (k) { setDate(cShift(date, isDay ? k : k * 7)); };
+  return E("div", { className: "np" }, E("style", null, NP_CSS),
+    E("div", { style: { display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 12 } }, E("h1", { style: { fontSize: 22, fontWeight: 700 } }, "日報"), E("div", { style: { display: "flex", gap: 6 } }, ["全員", "佐藤", "關"].map(function (n) { return E("button", { key: n, className: "np-pill" + (who === n ? " np-on" : ""), "aria-pressed": who === n, onClick: function () { setWho(n); } }, n); }))),
+    leftBox,
+    E("div", { style: { display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "center", gap: 14 } },
+      E("div", { style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 12 } }, E("button", { className: "np-ar", "aria-label": "前へ", onClick: function () { step(-1); } }, "‹"), E("h2", { style: { fontSize: "clamp(22px,2.6vw,32px)", fontWeight: 700, lineHeight: 1.25 } }, isDay ? Number(date.slice(5, 7)) + "月" + Number(date.slice(8)) + "日（" + npWd(date) + "）" : hoMD(wk) + " 〜 " + hoMD(end)), E("button", { className: "np-ar", "aria-label": "次へ", onClick: function () { step(1); } }, "›"), date !== today ? E("button", { className: "np-link", onClick: function () { setDate(today); } }, "今日へ戻る") : null),
+      E("div", { style: { display: "flex", padding: 4, borderRadius: 10, background: "#e6ecf1" } }, [["day", "1日"], ["week", "1週間"]].map(function (m) { return E("button", { key: m[0], "aria-pressed": mode === m[0], onClick: function () { setMode(m[0]); }, style: { minWidth: 84, height: 44, border: 0, borderRadius: 7, background: mode === m[0] ? "#fff" : "transparent", color: "#14283c", fontSize: 16, fontWeight: 700 } }, m[1]); }))),
+    E("div", { style: { display: "flex", flexWrap: "wrap", gap: "10px 48px", padding: "18px 0 22px" } }, stat("診療", shown.length, "件"), stat("行った牧場", Object.keys(farmsN).length, "か所"), stat("売上（税抜）", npYen(shown.reduce(function (a, r) { return a + (r.draft ? 0 : r.amt); }, 0)), "円"), nDraft ? E("p", { className: "np-note", style: { alignSelf: "flex-end" } }, "未確定の" + nDraft + "件は売上に入れていません") : null),
+    E("div", { className: "np-cols" }, E("section", { className: "np-main" }, planBox, E("div", { className: "np-h" }, E("h2", null, "したこと"), E("span", { className: "np-note" }, "カルテから自動で並びます。押すとカルテが開きます")), isDay ? dayView : weekView), side));
+}
 function App() {
   // LocalStorage persistence utility
   const loadPersistedData = () => {
@@ -15770,6 +16005,9 @@ function App() {
           farmNames: topFarmNames,
           onConfirmDraft: (c) => { setCases(prev => prev.map(x => x.id === c.id ? Object.assign({}, x, {draft: false, confirmedAt: new Date().toISOString()}, x.findings ? {findings: x.findings.map(f => f.draft ? Object.assign({}, f, {draft: false}) : f)} : {}) : x)); if (c.memoId) setMemos(prev => prev.map(m => m.id === c.memoId ? Object.assign({}, m, {status: "処理済", processedAt: new Date().toISOString()}) : m)); showToast("下書きを確定しました"); }
         });
+      case "nippo":   // 2026-12-23 院長指示: 日報（v62）
+        return React.createElement(NippoPage, { cases: cases, horses: horses, farms: farms, drugsMaster: drugsMaster, todos: todos, onUpdateTodos: setTodos, memos: memos, calCfg: calCfg, currentVet: currentVet, onOpenCase: openCase, onNav: setPage,
+          onConfirmDraft: (c) => { setCases(prev => prev.map(x => x.id === c.id ? Object.assign({}, x, {draft: false, confirmedAt: new Date().toISOString()}, x.findings ? {findings: x.findings.map(f => f.draft ? Object.assign({}, f, {draft: false}) : f)} : {}) : x)); if (c.memoId) setMemos(prev => prev.map(m => m.id === c.memoId ? Object.assign({}, m, {status: "処理済", processedAt: new Date().toISOString()}) : m)); showToast("下書きを確定しました"); } });
       case "general_batch":
         return /*#__PURE__*/React.createElement(BatchKartePage, {
           horses: horses, farms: farms, drugsMaster: drugsMaster, treatmentsMaster: treatmentsMaster, cases: cases, currentVet: currentVet,
