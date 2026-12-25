@@ -3641,7 +3641,10 @@ function CalendarCard(props) {
               E("input", { type: "checkbox", checked: !!form.ins, onChange: function (e) { up("ins", e.target.checked); }, style: { width: 16, height: 16 } }), "🛡 保険診断")])),
           row("f", [lab("牧場"),
             E("select", { key: "fs", className: "inp-sm", value: form.farm, style: Object.assign({ flex: "0 1 220px", minWidth: 140 }, inp), onChange: function (e) { up("farm", e.target.value); } },
-              E("option", { value: "" }, "（牧場なし・よく行く順）"), farmsAll.map(function (n) { return E("option", { key: n, value: n }, n); }))].concat((props.farmNames || []).slice(0, 8).map(function (n) { return seg(form.farm === n, n, function () { up("farm", form.farm === n ? "" : n); }); }))),
+              E("option", { value: "" }, "（牧場なし・よく行く順）"), farmsAll.map(function (n) { return E("option", { key: n, value: n }, n); })),
+            // 2026-12-25 院長指示: リストにない牧場（新しい牧場・牧場以外の場所）は文字で入れられるように
+            E("input", { key: "ft", className: "inp-sm", list: "calFarmList", value: form.farm, placeholder: "リストにないときは牧場名を入力", title: "リストにない牧場や場所は、ここに文字で入れてください（候補も出ます）", style: Object.assign({ flex: "0 1 200px", minWidth: 130 }, inp), onChange: function (e) { up("farm", e.target.value); } }),
+            E("datalist", { key: "fl", id: "calFarmList" }, farmsAll.map(function (n) { return E("option", { key: n, value: n }); }))].concat((props.farmNames || []).slice(0, 8).map(function (n) { return seg(form.farm === n, n, function () { up("farm", form.farm === n ? "" : n); }); }))),
           row("p", [lab("内容")].concat(CAL_PROCS.map(chip))),
           row("t", [
             E("input", { key: "t", className: "inp-sm", value: form.t, placeholder: "内容（上のボタンでも入ります）", style: Object.assign({ flex: "2 1 200px", minWidth: 0 }, inp),
