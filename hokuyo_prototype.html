@@ -3271,7 +3271,7 @@ function calEvColor(x) { if (x.a) return "#C8504B"; return (x.st || "") < "12:00
 // 午前は淡いティール地に濃い文字、午後は紺地に白文字、終日は赤地に白文字（明暗でも見分けられるように）
 function calEvText(x) { return !x.a && (x.st || "") < "12:00" ? "#0B5E5A" : "#fff"; }
 function calEvDot(x) { if (x.a) return "#C8504B"; return (x.st || "") < "12:00" ? "#20A6A2" : "#1B4F8A"; }
-var CAL_PROCS = ["妊鑑", "種付", "ワクチン", "削蹄", "往診", "採血", "健診", "レポジトリ", "内視鏡", "レントゲン", "休み"];
+var CAL_PROCS = ["妊鑑", "種付", "保険", "鎮静", "ワクチン", "削蹄", "往診", "採血", "健診", "レポジトリ", "内視鏡", "レントゲン", "休み"];   // 2026-12-25 院長指示: 保険・鎮静を追加
 function cpad2(n) { return (n < 10 ? "0" : "") + n; }
 function cymd(y, m, d) { return y + "-" + cpad2(m + 1) + "-" + cpad2(d); }
 function cdOf(s) { var p = s.split("-"); return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])); }
@@ -3361,12 +3361,14 @@ var CAL_NAMES = ["佐藤（クリニック）", "關先生"];
 function calOfWho(w) { return w === "關" || w === "関" ? 1 : 0; }
 function calWhoEv(x) { var w = calWhoOf(x.t); if (w) return w; if (x.c === 1) { var k = CAL_WHO[1]; return { who: k[0], short: k[1], color: k[2], rest: x.t || "" }; } return null; }
 // 2026-12-13 院長指示: 時間の予定は午前 6:00〜11:00・午後 14:00〜18:00 を30分ごとに選び、空いている次の枠に順番に入れる
-function calSlots(pm) { var a = [], h0 = pm ? 14 : 6, h1 = pm ? 18 : 11; for (var h = h0; h <= h1; h++) { a.push(cpad2(h) + ":00"); if (h < h1) a.push(cpad2(h) + ":30"); } return a; }
+// 2026-12-25 院長指示: 時刻は 5:00〜20:00 を30分ごとに一度に並べる（夜間診療などは「その他の時刻」で入れる）
+function calSlots() { var a = [], h0 = 5, h1 = 20; for (var h = h0; h <= h1; h++) { a.push(cpad2(h) + ":00"); if (h < h1) a.push(cpad2(h) + ":30"); } return a; }
 function calMin(hm) { var p = String(hm || "0:00").split(":"); return Number(p[0]) * 60 + (Number(p[1]) || 0); }
 function calAddMin(hm, m) { var t = calMin(hm) + m; if (t > 23 * 60 + 59) t = 23 * 60 + 59; return cpad2(Math.floor(t / 60)) + ":" + cpad2(t % 60); }
 function calNextSlot(evs, pm) {
   var sl = calSlots(pm), lo = calMin(sl[0]), hi = calMin(sl[sl.length - 1]), last = -1;
   (evs || []).forEach(function (x) { if (x.a || !x.st) return; var s0 = calMin(x.st); if (s0 >= lo && s0 <= hi) last = Math.max(last, calMin(x.et)); });
+  if (last > hi) return calAddMin("00:00", last);   // 20時より後まで埋まっているときは、その終わりの時刻
   for (var i = 0; i < sl.length; i++) if (calMin(sl[i]) >= last) return sl[i];
   return sl[sl.length - 1];
 }
@@ -3442,7 +3444,7 @@ function CalendarCard(props) {
     if (form.ins && core.indexOf("保険") < 0) core = (core ? core + " " : "") + "保険診断";
     return ((form.who ? "【" + form.who + "】" : "") + (form.ins ? "🛡" : "") + core).trim();
   };
-  var slotSt = function () { return form.st || calNextSlot(evOf(sel), form.pm); };
+  var slotSt = function () { return form.st || calNextSlot(evOf(sel)); };
   var add = function () {
     if (!(form.t || "").trim() && !form.farm && !form.ins) { setErr("予定の内容か牧場を入れてください"); return; }
     var stE = slotSt(), etE = calAddMin(stE, Number(form.dur) || 30);
@@ -3465,7 +3467,7 @@ function CalendarCard(props) {
     var span = Math.max(0, Math.round((cdOf(x.ed || x.sd) - cdOf(x.sd)) / 86400000));
     var st = "", et = "";
     if (!allDay) {
-      st = opt.st || x.st || calNextSlot(evOf(nd), false);
+      st = opt.st || x.st || calNextSlot(evOf(nd));
       var dur = opt.dur || (x.st && x.et ? calMin(x.et) - calMin(x.st) : 0);
       et = calAddMin(st, dur > 0 ? dur : 30);
     }
@@ -3500,16 +3502,16 @@ function CalendarCard(props) {
     var ed = edit, upE = function (o) { setEdit(Object.assign({}, ed, o)); };
     var others = evOf(ed.d).filter(function (y) { return !(y.id === x.id); });
     var b = function (on, label, f, col, k) { return E("button", { key: k || label, onClick: f, style: { fontSize: 12, padding: "5px 10px", borderRadius: 7, border: "1px solid " + (on ? (col || "#1B4F8A") : "#d1d5db"), background: on ? (col || "#1B4F8A") : "#fff", color: on ? "#fff" : "#374151", fontWeight: on ? 700 : 400, cursor: "pointer", minHeight: 32 } }, label); };
-    var sl = calSlots(ed.pm); if (ed.st && sl.indexOf(ed.st) < 0 && (ed.st >= "12:00") === !!ed.pm) sl = [ed.st].concat(sl);
+    var sl = calSlots();
     var durs = [30, 60, 90, 120, 180]; if (durs.indexOf(ed.dur) < 0) durs.push(ed.dur); durs.sort(function (p, q) { return p - q; });
     var rw = function (k, kids) { return E("div", { key: k, style: { display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center", marginBottom: 6 } }, kids); };
     var lb = function (t) { return E("span", { key: "l" + t, style: { fontSize: 11, color: "#6b7280", width: 40, flexShrink: 0 } }, t); };
-    var st = ed.st || calNextSlot(others, ed.pm);
+    var st = ed.st || calNextSlot(others);
     return E("div", { style: { background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: 8, padding: 8, margin: "4px 0 8px" } },
       isRep(x) ? E("div", { style: { fontSize: 12, color: "#b45309" } }, "繰り返しの予定は、ここでは変更できません。Googleカレンダーで変更してください。") : null,
       rw("d", [lb("日付"), E("input", { key: "d", type: "date", className: "inp-sm", value: ed.d, onChange: function (e) { if (e.target.value) upE({ d: e.target.value }); }, style: { width: 160, flex: "0 0 160px", fontSize: 13, padding: "5px 8px", minHeight: 34 } }),
         b(!ed.all, "🕘 時間", function () { upE({ all: false }); }), b(ed.all, "📆 終日", function () { upE({ all: true }); }, "#C8504B")]),
-      ed.all ? null : rw("p", [lb("時刻"), b(!ed.pm, "午前", function () { upE({ pm: false, st: "" }); }, "#20A6A2"), b(!!ed.pm, "午後", function () { upE({ pm: true, st: "" }); }),
+      ed.all ? null : rw("p", [lb("時刻"), E("label", { key: "ot", style: { display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, whiteSpace: "nowrap" } }, "🌙 その他の時刻", E("input", { type: "time", className: "inp-sm", value: ed.st && sl.indexOf(ed.st) < 0 ? ed.st : "", onChange: function (e) { upE({ st: e.target.value }); }, style: { width: 110, flex: "0 0 110px", fontSize: 13, padding: "5px 6px", minHeight: 34 } })),
         E("select", { key: "dur", className: "inp-sm", value: ed.dur, onChange: function (e) { upE({ dur: Number(e.target.value) }); }, style: { width: 84, flex: "0 0 84px", fontSize: 13, padding: "5px 6px", minHeight: 34 } }, durs.map(function (m) { return E("option", { key: m, value: m }, m + "分"); })),
         E("span", { key: "r", style: { fontSize: 12, color: "#1B4F8A", fontWeight: 700 } }, st + "–" + calAddMin(st, ed.dur))]),
       ed.all ? null : rw("s", sl.map(function (h) { var tk = calSlotTaken(others, h), on = st === h;
@@ -3565,9 +3567,16 @@ function CalendarCard(props) {
         E("button", { className: "btn btn-sm btn-primary", disabled: busy || !cp.dates.length, onClick: function () { copyTo(x, cp.dates, cp.num); } }, busy ? "…" : (cp.dates.length || "") + (cp.dates.length ? "日分を追加" : "追加")),
         E("button", { className: "btn btn-sm btn-secondary", onClick: function () { setCp(null); setErr(""); } }, "やめる")));
   };
+  // 2026-12-25 院長指示: 内容のボタンは押すと色が付いて選んだことが分かるように。もう一度押すと外れる
+  var chipOn = function (txt) { if (txt === "保険") return !!form.ins; return (" " + (form.t || "") + " ").indexOf(" " + txt + " ") >= 0; };
   var chip = function (txt) {
-    return E("button", { key: txt, onClick: function () { up("t", ((form.t || "") + " " + txt).trim()); },
-      style: { fontSize: 11, padding: "3px 9px", borderRadius: 12, border: "1px solid #d1d5db", background: "#fff", cursor: "pointer", whiteSpace: "nowrap" } }, txt);
+    var on = chipOn(txt), ins = txt === "保険";
+    return E("button", { key: txt, onClick: function () {
+        if (ins) { up("ins", !form.ins); return; }
+        var ws = (form.t || "").split(/\s+/).filter(Boolean);
+        up("t", (on ? ws.filter(function (w) { return w !== txt; }) : ws.concat([txt])).join(" "));
+      },
+      style: { fontSize: 12, padding: "4px 11px", borderRadius: 14, border: "2px solid " + (on ? (ins ? "#eab308" : "#1B4F8A") : "#d1d5db"), background: on ? (ins ? "#fef9c3" : "#1B4F8A") : "#fff", color: on ? (ins ? "#713f12" : "#fff") : "#374151", fontWeight: on ? 700 : 400, cursor: "pointer", whiteSpace: "nowrap" } }, (on ? "✓ " : "") + (ins ? "🛡 保険" : txt));
   };
   var cellH = mode === "week" ? 150 : mode === "2week" ? 104 : 62;
   var maxEv = mode === "month" ? 3 : 99;
@@ -3629,22 +3638,20 @@ function CalendarCard(props) {
         var farmsAll = props.farmsByUse || [];
         return E("div", { style: { background: "#f8fafc", border: "1px solid #e5e7eb", borderRadius: 10, padding: 10 } },
           row("k", [lab("種類"), seg(!form.all, "🕘 時間の予定", function () { up("all", false); }), seg(!!form.all, "📆 終日の予定", function () { up("all", true); }, "#C8504B"),
-            form.all ? null : seg(!form.pm, "午前", function () { setForm(Object.assign({}, form, { pm: false, st: "" })); }, "#20A6A2"),
-            form.all ? null : seg(!!form.pm, "午後", function () { setForm(Object.assign({}, form, { pm: true, st: "" })); }),
+            form.all ? null : E("label", { key: "ot", title: "夜間診療など、5:00〜20:00 以外や30分きざみ以外の時刻", style: { display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, color: "#374151", whiteSpace: "nowrap" } }, "🌙 その他の時刻",
+              E("input", { type: "time", className: "inp-sm", value: form.st && calSlots().indexOf(form.st) < 0 ? form.st : "", onChange: function (e) { up("st", e.target.value); }, style: Object.assign({ width: 110, flex: "0 0 110px" }, inp) })),
             form.all ? null : E("select", { key: "dur", className: "inp-sm", value: form.dur, title: "所要時間", style: Object.assign({ width: 84, flex: "0 0 84px" }, inp), onChange: function (e) { up("dur", Number(e.target.value)); } }, [30, 60, 90, 120, 180].map(function (m) { return E("option", { key: m, value: m }, m + "分"); }))]),
-          form.all ? null : row("s", [lab("時刻")].concat(calSlots(form.pm).map(function (h) {
+          form.all ? null : row("s", [lab("時刻")].concat(calSlots().map(function (h) {
             var cur = slotSt(), tk = calSlotTaken(evOf(sel), h), on = cur === h;
-            return E("button", { key: h, onClick: function () { up("st", h); }, title: tk ? "予定あり" : "", style: { fontSize: 12, padding: "5px 7px", minWidth: 52, borderRadius: 6, border: "1px solid " + (on ? "#1B4F8A" : "#d1d5db"), background: on ? "#1B4F8A" : tk ? "#e5e7eb" : "#fff", color: on ? "#fff" : tk ? "#9ca3af" : "#374151", fontWeight: on ? 700 : 400, cursor: "pointer", minHeight: 32 } }, h);
+            return E("button", { key: h, onClick: function () { up("st", h); }, title: tk ? "予定あり" : "", style: { fontSize: 12, padding: "4px 5px", minWidth: 48, borderRadius: 6, border: "1px solid " + (on ? "#1B4F8A" : "#d1d5db"), background: on ? "#1B4F8A" : tk ? "#e5e7eb" : "#fff", color: on ? "#fff" : tk ? "#9ca3af" : "#374151", fontWeight: on ? 700 : 400, cursor: "pointer", minHeight: 32 } }, h);
           })).concat([E("span", { key: "rng", style: { fontSize: 12, color: "#1B4F8A", fontWeight: 700 } }, slotSt() + "–" + calAddMin(slotSt(), Number(form.dur) || 30), form.st ? "" : "（空いている次の枠）")])),
-          row("w", [lab("誰の")].concat(CAL_WHO.map(function (w) { return seg(form.who === w[0], w[0], function () { setForm(Object.assign({}, form, { who: w[0], cal: calOfWho(w[0]) })); }, w[2]); })).concat([
-            E("label", { key: "ins", style: { marginLeft: 8, fontSize: 12, display: "inline-flex", alignItems: "center", gap: 4, padding: "4px 10px", borderRadius: 8, border: "2px solid " + (form.ins ? "#eab308" : "#e5e7eb"), background: form.ins ? "#fef9c3" : "#fff", cursor: "pointer", fontWeight: form.ins ? 700 : 400 } },
-              E("input", { type: "checkbox", checked: !!form.ins, onChange: function (e) { up("ins", e.target.checked); }, style: { width: 16, height: 16 } }), "🛡 保険診断")])),
+          row("w", [lab("誰の")].concat(CAL_WHO.map(function (w) { return seg(form.who === w[0], w[0], function () { setForm(Object.assign({}, form, { who: w[0], cal: calOfWho(w[0]) })); }, w[2]); }))),
           row("f", [lab("牧場"),
             E("select", { key: "fs", className: "inp-sm", value: form.farm, style: Object.assign({ flex: "0 1 220px", minWidth: 140 }, inp), onChange: function (e) { up("farm", e.target.value); } },
               E("option", { value: "" }, "（牧場なし・よく行く順）"), farmsAll.map(function (n) { return E("option", { key: n, value: n }, n); })),
             // 2026-12-25 院長指示: リストにない牧場（新しい牧場・牧場以外の場所）は文字で入れられるように
             E("input", { key: "ft", className: "inp-sm", list: "calFarmList", value: form.farm, placeholder: "リストにないときは牧場名を入力", title: "リストにない牧場や場所は、ここに文字で入れてください（候補も出ます）", style: Object.assign({ flex: "0 1 200px", minWidth: 130 }, inp), onChange: function (e) { up("farm", e.target.value); } }),
-            E("datalist", { key: "fl", id: "calFarmList" }, farmsAll.map(function (n) { return E("option", { key: n, value: n }); }))].concat((props.farmNames || []).slice(0, 8).map(function (n) { return seg(form.farm === n, n, function () { up("farm", form.farm === n ? "" : n); }); }))),
+            E("datalist", { key: "fl", id: "calFarmList" }, farmsAll.map(function (n) { return E("option", { key: n, value: n }); }))]),   // 2026-12-25 院長指示: よく行く8か所のボタンは外す
           row("p", [lab("内容")].concat(CAL_PROCS.map(chip))),
           row("t", [
             E("input", { key: "t", className: "inp-sm", value: form.t, placeholder: "内容（上のボタンでも入ります）", style: Object.assign({ flex: "2 1 200px", minWidth: 0 }, inp),
