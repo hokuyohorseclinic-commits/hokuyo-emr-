@@ -8236,6 +8236,37 @@ function BreedingInputPage({
           placeholder: "所見や状況（🎤で話すと入ります。例: 左4cm主席卵胞、子宮内にわずかに液体貯留。明後日再検）",
           rows: 3,
           style:{width:"100%",boxSizing:"border-box",fontSize:15,lineHeight:1.6,padding:"8px 10px",borderRadius:8,border:"1.5px solid #cbd5e1",resize:"vertical",minHeight:84,background:"#fff"}}),
+        (() => {
+          const pm = parseBreedMemo(f.memo);
+          const ch = [], fld = {};
+          const addP = pm.procs.filter(p => !(f.procedures || []).includes(p));
+          addP.forEach(p => ch.push(p));
+          if (pm.insem && !f.insem) ch.push("♂種付");
+          if (pm.concep && !f.concep) ch.push("受胎＋");
+          if (pm.notConcep && !f.notConcep) ch.push("不受胎");
+          [["L", pm.ovL, ["ovL","ovL2","ovL3","ovL4"], "左"], ["R", pm.ovR, ["ovR","ovR2","ovR3","ovR4"], "右"]].forEach(([sd, arr, keys, jp]) => {
+            if (!arr.length || keys.some(k => f[k])) return;
+            arr.forEach((v, n) => { fld[keys[n]] = v; }); ch.push(jp + arr.join("/"));
+          });
+          if (pm.ovLObs && !f.ovLObs) { fld.ovLObs = pm.ovLObs; ch.push("左" + pm.ovLObs); }
+          if (pm.ovRObs && !f.ovRObs) { fld.ovRObs = pm.ovRObs; ch.push("右" + pm.ovRObs); }
+          const UL = { estrus: "ES", fluid: "Flu", edema: "Ed", cyst: "Cy", air: "Air" };
+          Object.keys(pm.ut).forEach(k => { if (!f[k]) { fld[k] = pm.ut[k]; ch.push(UL[k] + pm.ut[k]); } });
+          if (!ch.length) return null;
+          const apply = () => {
+            const key = f.rid || ("d:" + f.date);
+            if (pm.insem && !f.insem) handleInsemToggle(i, true);
+            else if (pm.concep && !f.concep) handleConcepToggle(i, true);
+            else if (pm.notConcep && !f.notConcep) handleNotConcepToggle(i, true);
+            if (pm.procs.includes("PG") && !(f.procedures || []).includes("PG")) { togProc(i, "PG"); addP.splice(addP.indexOf("PG"), 1); }
+            setFindings(p => p.map(x => (x.rid || ("d:" + x.date)) === key ? Object.assign({}, x, fld, { procedures: (x.procedures || []).concat(addP.filter(q => !(x.procedures || []).includes(q))) }) : x));
+            showToast("メモからカルテに反映しました：" + ch.join("・"));
+          };
+          return E("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginTop: 6, padding: "6px 8px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: 8 } },
+            E("span", { style: { fontSize: 12, fontWeight: 700, color: "#1e40af" } }, "メモから読み取り："),
+            ch.map(t => E("span", { key: t, style: { fontSize: 12, fontWeight: 700, color: "#1e3a8a", background: "#fff", border: "1px solid #93c5fd", borderRadius: 12, padding: "1px 8px" } }, t)),
+            E("button", { type: "button", onClick: apply, className: "btn btn-sm btn-primary", style: { marginLeft: "auto", fontWeight: 800 } }, "📝 カルテに反映"));
+        })(),
         E("details", { open: parts.length > 0, style: { marginTop: 8, padding: 8, border: "1px solid #e5e7eb", borderRadius: 8, background: "#fafafa" } },
           E("summary", { style: { fontSize: 12, fontWeight: 700, color: "#374151", cursor: "pointer", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" } },
             "卵巣・子宮を選んで入れる",
@@ -14308,6 +14339,35 @@ function DocumentsPage({ cases, horses, farms, drugsMaster, treatmentsMasters, c
   );
 }
 
+// 2026-12-26 院長指示: 音声で入れたメモを、カルテの項目（処置・種付／受胎／不受胎・卵巣・子宮）に反映する。
+//   メモの言葉から読み取れたものを候補に出し、「カルテに反映」を押したときだけ入れる（入っている項目は上書きしない）
+function parseBreedMemo(memo) {
+  var z = String(memo || "").replace(/[０-９．]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+    .replace(/[Ａ-Ｚａ-ｚ]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+    .replace(/(\d)\s*点\s*(\d)/g, "$1.$2").replace(/(センチ|㎝|ｃｍ)/g, "cm").replace(/[＋]/g, "+").replace(/[－ー―‐]\s*(?=$|[、。\s])/g, "−");
+  var out = { procs: [], ovL: [], ovR: [], ovLObs: "", ovRObs: "", ut: {}, insem: false, concep: false, notConcep: false };
+  var SYN = { "直検": /直検|直腸検査/, "妊鑑": /妊鑑|妊娠鑑定/, "双胎": /双胎|双子/, "初診": /初診/, "再診": /再診/, "PG": /PG|ピージー|プロスタ/i, "hCG": /hCG|エイチシージー/i, "gnRH": /gnRH|ジーエヌアールエイチ|ゴナドレリン/i, "OX": /OX(?![a-z])|オキシトシン/i, "FIn5": /FIn5|フィン5/i, "洗浄": /洗浄/, "注入": /注入/, "採材": /採材/, "縫合": /縫合/, "処置": /処置/, "Pex": /Pex/i, "Eex": /Eex/i, "GM20": /GM20|ゲンタ/i, "MC20": /MC20/i, "Xy3": /Xy3|キシラジン|セラクタール/i };
+  Object.keys(SYN).forEach(function (k) { if (SYN[k].test(z)) out.procs.push(k); });
+  if (/不受胎|空胎|(受胎|妊娠)\s*(マイナス|−|-|陰性|なし)/.test(z)) out.notConcep = true;
+  else if (/(受胎|妊娠)\s*(プラス|\+|陽性|確認|あり)|受胎(?!予定)/.test(z.replace(/不受胎/g, ""))) out.concep = true;
+  if (/種付け?(?![け予日]|しない|なし|中止)/.test(z)) out.insem = true;
+  var OBS = ["排卵", "黄体", "出血体", "出血卵胞", "卵胞嚢腫", "静止", "cl"];
+  ["左", "右"].forEach(function (sd) {
+    var re = new RegExp(sd + "(?:卵巣)?\\s*([^左右。]*)", "g"), m;
+    while ((m = re.exec(z))) {
+      var seg = m[1], mm, sre = /(\d+(?:\.\d+)?)\s*cm/g;
+      while ((mm = sre.exec(seg))) { var v = parseFloat(mm[1]); if (v > 0 && v <= 8) (sd === "左" ? out.ovL : out.ovR).push(String(v) + "cm"); }
+      OBS.forEach(function (ob) { if (!(sd === "左" ? out.ovLObs : out.ovRObs) && new RegExp(ob, "i").test(seg)) { if (sd === "左") out.ovLObs = ob; else out.ovRObs = ob; } });
+    }
+  });
+  out.ovL = out.ovL.slice(0, 4); out.ovR = out.ovR.slice(0, 4);
+  var grade = function (t) { return /^\s*(プラス\s*3|プラスプラスプラス|\+\+\+|3\s*プラス)/.test(t) ? "+++" : /^\s*(プラス\s*2|プラスプラス|\+\+|2\s*プラス)/.test(t) ? "++" : /^\s*(プラマイ|±|プラスマイナス)/.test(t) ? "±" : /^\s*(プラス|\+|あり)/.test(t) ? "+" : /^\s*(マイナス|−|-|なし)/.test(t) ? "−" : ""; };
+  [["edema", /(浮腫|エデマ|Ed)/i], ["fluid", /(子宮液|液体貯留|貯留液|フルイド|Flu)/i], ["cyst", /(嚢腫|シスト|Cy)(?!st)/i], ["air", /(エア|空気|Air)/i], ["estrus", /(ES|エストラス)/]].forEach(function (p) {
+    var m = p[1].exec(z); if (!m) return; var g = grade(z.slice(m.index + m[0].length, m.index + m[0].length + 10));
+    if (g) out.ut[p[0]] = g; else if (p[0] === "fluid" && /液体貯留|貯留液/.test(m[0])) out.ut.fluid = "+";
+  });
+  return out;
+}
 // 2026-12-26 院長指示: 所見は音声で入れる。🎤を押して話すと、確定した言葉をメモ欄の後ろに足す（もう一度押すと止める）
 function VoiceMemoButton({ onText }) {
   const [on, setOn] = React.useState(false);
@@ -14426,17 +14486,16 @@ function BreedingChartSummary({ findings, insDate, foalDate, bStatus, stallion, 
       const isLatest = k === 0 && !compact;   // 降順なので先頭が最新
       const isAct = onPick && i === activeIndex;
       const sc = STC[stAt[i]] || STC["継続中"], pill = evPill(f);
-      return E("div", { key: i, className: onPick ? "bc-item" : undefined, onClick: onPick ? () => onPick(i) : undefined, title: onPick ? "押すと左でこの回を開きます" : undefined, style: { borderLeft: (compact ? 4 : 6) + "px solid " + (isAct ? "#0f766e" : sc[1]), padding: compact ? "6px 8px 6px 10px" : "10px 12px", marginBottom: 8, cursor: onPick ? "pointer" : "default", background: isAct ? "#ccfbf1" : sc[0], borderRadius: "0 8px 8px 0", boxShadow: isAct ? "0 0 0 2px #0f766e inset" : "none" } },
-        E("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 4 } },
+      return E("div", { key: i, className: onPick ? "bc-item" : undefined, onClick: onPick ? () => onPick(i) : undefined, title: onPick ? "押すと左でこの回を開きます" : undefined, style: { borderLeft: (compact ? 4 : 6) + "px solid " + (isAct ? "#0f766e" : sc[1]), padding: compact ? "6px 8px 6px 10px" : "10px 12px", marginBottom: 8, cursor: onPick ? "pointer" : "default", background: isAct ? "#ccfbf1" : sc[0], borderRadius: "0 8px 8px 0", boxShadow: isAct ? "0 0 0 2px #0f766e inset" : "none", display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 18, rowGap: 2 } },
+        E("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" } },
           E("span", { style: { fontSize: compact ? 14 : 18, fontWeight: 800, color: "#111827", fontVariantNumeric: "tabular-nums" } }, fmtDate(f.date)),
           pill ? E("span", { style: { fontSize: compact ? 12 : 14, fontWeight: 800, color: "#fff", background: pill[1], borderRadius: 12, padding: compact ? "1px 8px" : "2px 12px" } }, pill[0]) : E("span", { style: { fontSize: compact ? 11 : 12, fontWeight: 700, color: sc[2], border: "1px solid " + sc[1], borderRadius: 12, padding: "0 8px", background: "#fff" } }, stAt[i]),
           onPick && i === activeIndex ? E("span", { style: { fontSize: 11, fontWeight: 700, color: "#fff", background: "#0f766e", borderRadius: 4, padding: "1px 6px" } }, "✏️ 編集中") : null,
           tags.filter(([t]) => t !== "種付♂" && t !== "受胎＋" && t !== "不受胎").map(([t, c]) => E("span", { key: t, style: { fontSize: compact ? 11 : 13, fontWeight: 700, color: c } }, t))),
-        procs.length > 0 && line("処置", procs.join("・")),
-        ov && line("卵巣", ov, "#1d4ed8"),
-        ut && line("子宮", ut, "#1d4ed8"),
-        f.memo && line("備考", f.memo, "#4b5563"),
-        f.schedule && line("予定", f.schedule, "#7c3aed"));
+        // 2026-12-26 院長指示: 右の空きを使い、処置・卵巣・子宮・備考・予定を1行に並べる（入りきらなければ折り返す）
+        (procs.length || ov || ut || f.memo || f.schedule) ? E("div", { style: { flex: "1 1 280px", minWidth: 0, display: "flex", flexWrap: "wrap", columnGap: 16, rowGap: 2, fontSize: compact ? 13 : 15, lineHeight: 1.6 } },
+          [procs.length ? ["処置", procs.join("・"), "#111827", 700] : null, ov ? ["卵巣", ov, "#1d4ed8"] : null, ut ? ["子宮", ut, "#1d4ed8"] : null, f.memo ? ["所見", f.memo, "#374151"] : null, f.schedule ? ["予定", f.schedule, "#7c3aed", 700] : null].filter(Boolean).map(sg => E("span", { key: sg[0], style: { whiteSpace: sg[0] === "所見" ? "normal" : "nowrap" } },
+            E("span", { style: { color: "#94a3b8", fontSize: compact ? 11 : 12, marginRight: 4 } }, sg[0]), E("span", { style: { color: sg[2], fontWeight: sg[3] || 500 } }, sg[1])))) : null);
     })));
 }
 
