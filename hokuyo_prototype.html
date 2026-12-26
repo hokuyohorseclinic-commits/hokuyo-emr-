@@ -2239,6 +2239,7 @@ function prevSeasonCase(cases, horseId, season){
   return best;
 }
 // 前シーズンの結果をまとめる（一覧の「前年」列・繰越・カルテ上部の表示に使う）
+function sitFromPrev(pi){ if(!pi) return ""; if(pi.result==="受胎") return "子付き"; if(pi.result==="不受胎"||pi.result==="未種付"||pi.result==="配合しない") return "空胎"; return ""; }
 function prevSeasonInfo(c, cases){
   if(c.prevSeason&&c.prevSeason.season) return c.prevSeason;
   var pc=prevSeasonCase(cases, c.horseId, breedingSeasonOf(c)||9999);
@@ -6869,7 +6870,10 @@ function BreedingListPage({
       examDaysLeft,
       lastSchedule: smartSched.label,
       lastScheduleColor: smartSched.color,
-      situation,
+      // 2026-12-26 院長指示: 状況（子付き・空胎・上がり）が入っていないカルテは前年の結果から推定して数える（推定と分かる印を付ける）
+      situation: situation || sitFromPrev(prevInfo),
+      sitGuess: !situation && !!sitFromPrev(prevInfo),
+      unres: (c.findings || []).some(fi => (fi.procedures || []).includes("妊鑑") && !fi.concep && !fi.notConcep),
       prevInfo,
       nextDate,
       nextScheduleLabel: smartSched.label,
@@ -6883,14 +6887,18 @@ function BreedingListPage({
     statusCounts[c.breedingStatus || "未設定"] = (statusCounts[c.breedingStatus || "未設定"] || 0) + 1;
   });
   // 状況 counts (condition)
-  const sitCounts = {};
-  breedingCases.forEach(c => {
-    const sit = c.breedingSituation || "";
-    if (sit) sitCounts[sit] = (sitCounts[sit] || 0) + 1;
+  const sitCounts = {}, sitGuessCounts = {};
+  enriched.forEach(e => {
+    const sit = e.situation || "未設定";
+    sitCounts[sit] = (sitCounts[sit] || 0) + 1;
+    if (e.sitGuess) sitGuessCounts[sit] = (sitGuessCounts[sit] || 0) + 1;
   });
+  const [filterUnres, setFilterUnres] = useState(false);
+  const unresCount = enriched.filter(e => e.unres).length;
   const filtered = enriched.filter(e => {
     if (filterFarm && e.f?.name !== filterFarm) return false;
-    if (filterStatus && e.situation !== filterStatus) return false;
+    if (filterStatus && (e.situation || "未設定") !== filterStatus) return false;
+    if (filterUnres && !e.unres) return false;
     if (filterBStatus && (e.c.breedingStatus || "未設定") !== filterBStatus) return false;
     if (filter15Day && !e.is15Day) return false;
     if (filterVet && (e.c.vet || "佐藤") !== filterVet) return false;
@@ -6937,6 +6945,9 @@ function BreedingListPage({
         break;
       case "count":
         v = a.findingCount - b.findingCount;
+        break;
+      case "situation":
+        v = (a.situation || "ｚ").localeCompare(b.situation || "ｚ");
         break;
       default:
         v = 0;
@@ -6993,6 +7004,12 @@ function BreedingListPage({
         bc: "#6ee7b7",
         c: "#065f46",
         icon: "✅"
+      },
+      未設定: {
+        bg: "#f3f4f6",
+        bc: "#9ca3af",
+        c: "#4b5563",
+        icon: "❔"
       }
     };
     const s = cols[status] || {
@@ -7054,9 +7071,10 @@ function BreedingListPage({
       marginBottom: 12,
       flexWrap: "wrap"
     }
-  }, ["子付き", "空胎", "上がり"].map(st => {
+  }, ["子付き", "空胎", "上がり", "未設定"].map(st => {
     const sty = stCardStyle(st, filterStatus === st);
     const cnt = sitCounts[st] || 0;
+    const gN = sitGuessCounts[st] || 0;
     return /*#__PURE__*/React.createElement("div", {
       key: st,
       onClick: () => setFilterStatus(filterStatus === st ? "" : st),
@@ -7087,7 +7105,7 @@ function BreedingListPage({
         color: sty.c,
         fontWeight: 600
       }
-    }, st));
+    }, st), gN ? React.createElement("div", { style: { fontSize: 10, color: "#6b7280" }, title: "カルテに状況が入っていないので、前年の結果から推定した頭数" }, "うち推定 " + gN) : null);
   }), /*#__PURE__*/React.createElement("div", {
     onClick: () => setFilter15Day(!filter15Day),
     style: {
@@ -7175,11 +7193,13 @@ function BreedingListPage({
     }, s.icon ? s.icon+" " : "", st, " ", /*#__PURE__*/React.createElement("span", {style:{fontWeight:800,fontSize:15}}, cnt));
   })), (() => {
     // 2026-11-12 院長指示: 妊鑑の記録はあるのに受胎／不受胎が入っていないカルテの頭数
-    const n = breedingCases.filter(c => (c.findings || []).some(f => (f.procedures || []).includes("妊鑑") && !f.concep && !f.notConcep)).length;
+    // 2026-12-26 院長指示: 押すと結果未入力のカルテだけに絞る（もう一度押すと解除）
+    const n = unresCount;
     if (!n) return null;
-    return /*#__PURE__*/React.createElement("span", {
-      title: "妊鑑の記録はあるのに受胎／不受胎が入っていないカルテ。カルテを開くと該当行に「⚠結果未入力」と出ます",
-      style: { padding: "8px 14px", borderRadius: 10, border: "2px solid #f59e0b", background: "#fffbeb", fontSize: 13, fontWeight: 700, color: "#92400e" }
+    return /*#__PURE__*/React.createElement("button", {
+      type: "button", onClick: () => setFilterUnres(!filterUnres),
+      title: "妊鑑の記録はあるのに受胎／不受胎が入っていないカルテ。押すとこのカルテだけ表示します",
+      style: { padding: "8px 14px", borderRadius: 10, border: "2px solid #f59e0b", background: filterUnres ? "#f59e0b" : "#fffbeb", fontSize: 13, fontWeight: 700, color: filterUnres ? "#fff" : "#92400e", cursor: "pointer", boxShadow: filterUnres ? "0 2px 8px rgba(0,0,0,.15)" : "none" }
     }, "\u26A0 \u7D50\u679C\u672A\u5165\u529B ", /*#__PURE__*/React.createElement("span", { style: { fontWeight: 800, fontSize: 15 } }, n), "\u982D");
   })()), count16 > 0 && !filter15Day && /*#__PURE__*/React.createElement("div", {
     className: "card",
@@ -7240,8 +7260,9 @@ function BreedingListPage({
     /*#__PURE__*/React.createElement("div", {style:{display:"flex",gap:3}},
       /*#__PURE__*/React.createElement("button", {onClick:()=>setFilterVet(""),className:`tab-btn ${filterVet===""?"active":""}`,style:{padding:"3px 10px",fontSize:11}}, "全て"),
       (vets||["佐藤","關"]).map(v => /*#__PURE__*/React.createElement("button", {key:v,onClick:()=>setFilterVet(filterVet===v?"":v),className:`tab-btn ${filterVet===v?"active":""}`,style:{padding:"3px 10px",fontSize:11}}, v)))),
-  (filterFarm || filterStatus || filterBStatus || filter15Day || filterVet) && /*#__PURE__*/React.createElement("button", {
+  (filterFarm || filterStatus || filterBStatus || filter15Day || filterVet || filterUnres) && /*#__PURE__*/React.createElement("button", {
     onClick: () => {
+      setFilterUnres(false);
       setFilterFarm("");
       setFilterStatus("");
       setFilterBStatus("");
@@ -7257,7 +7278,7 @@ function BreedingListPage({
     }
   }, "\xD7 \u30D5\u30A3\u30EB\u30BF\u89E3\u9664")),
   // ── 絞り込み時の頭数サマリー（牧場・獣医師・状態で絞ったときの頭数を頭出し）──
-  (filterFarm || filterStatus || filterBStatus || filter15Day || filterVet) && (() => {
+  (filterFarm || filterStatus || filterBStatus || filter15Day || filterVet || filterUnres) && (() => {
     const sit = {}; const st = {};
     filtered.forEach(e => {
       const si = e.situation || "";
@@ -7265,7 +7286,7 @@ function BreedingListPage({
       const bs = e.c.breedingStatus || "未設定";
       st[bs] = (st[bs] || 0) + 1;
     });
-    const label = [filterFarm, filterVet && (filterVet + "先生"), filterStatus, filterBStatus, filter15Day && "鑑定時期"].filter(Boolean).join(" ／ ") || "絞り込み";
+    const label = [filterFarm, filterVet && (filterVet + "先生"), filterStatus, filterBStatus, filter15Day && "鑑定時期", filterUnres && "結果未入力"].filter(Boolean).join(" ／ ") || "絞り込み";
     const chip = (text, bg, c) => React.createElement("span", { key: text, style: { background: bg, color: c, borderRadius: 999, padding: "3px 10px", fontSize: 12, fontWeight: 600, whiteSpace: "nowrap" } }, text);
     const sitCols = { "子付き": ["#fed7aa", "#9a3412"], "空胎": ["#dbeafe", "#1e40af"], "上がり": ["#d1fae5", "#065f46"] };
     const stCols = { "種付中": ["#fce7f3", "#9d174d"], "受胎": ["#dcfce7", "#166534"], "不受胎": ["#fee2e2", "#991b1b"], "継続中": ["#e0e7ff", "#3730a3"], "配合しない": ["#f3f4f6", "#6b7280"], "未設定": ["#f3f4f6", "#6b7280"] };
@@ -7381,8 +7402,8 @@ function BreedingListPage({
     style: {
       cursor: "pointer"
     },
-    onClick: () => toggleSort("status")
-  }, "\u72B6\u6CC1", arrow("status")), /*#__PURE__*/React.createElement("th", {style:{cursor:"pointer"},title:"前シーズンの結果（受胎／不受胎／未種付）と種付日",onClick:()=>toggleSort("prev")}, "\u524D\u5E74", arrow("prev")), /*#__PURE__*/React.createElement("th", {style:{cursor:"pointer"},onClick:()=>toggleSort("bstatus")}, "\u30B9\u30C6\u30FC\u30BF\u30B9", arrow("bstatus")), /*#__PURE__*/React.createElement("th", {style:{cursor:"pointer"},onClick:()=>toggleSort("schedule")}, "\u4E88\u5B9A", arrow("schedule")), /*#__PURE__*/React.createElement("th", {
+    onClick: () => toggleSort("situation")
+  }, "\u72B6\u6CC1", arrow("situation")), /*#__PURE__*/React.createElement("th", {style:{cursor:"pointer"},title:"前シーズンの結果（受胎／不受胎／未種付）と種付日",onClick:()=>toggleSort("prev")}, "\u524D\u5E74", arrow("prev")), /*#__PURE__*/React.createElement("th", {style:{cursor:"pointer"},onClick:()=>toggleSort("bstatus")}, "\u30B9\u30C6\u30FC\u30BF\u30B9", arrow("bstatus")), /*#__PURE__*/React.createElement("th", {style:{cursor:"pointer"},onClick:()=>toggleSort("schedule")}, "\u4E88\u5B9A", arrow("schedule")), /*#__PURE__*/React.createElement("th", {
     style: {
       cursor: "pointer"
     },
@@ -7422,6 +7443,7 @@ function BreedingListPage({
     lastSchedule,
     lastScheduleColor,
     situation,
+    sitGuess,
     prevInfo,
     nextDate,
     nextScheduleLabel,
@@ -7468,10 +7490,12 @@ function BreedingListPage({
       color: "#6b7280"
     }
   }, "\u2642", c.stallion)), listFarmCell(f?.name, filterFarm, setFilterFarm, { fontSize: 12 }), /*#__PURE__*/React.createElement("td", null, situation ? /*#__PURE__*/React.createElement("span", {
-    className: `badge badge-${statusColors[situation] || "gray"}`
-  }, situation) : /*#__PURE__*/React.createElement("span", {
-    className: `badge badge-${statusColors[c.breedingStatus] || "gray"}`
-  }, c.breedingStatus || "—"), (() => {
+    className: `badge badge-${statusColors[situation] || "gray"}`,
+    title: sitGuess ? "前年の結果からの推定（カルテには未入力）" : undefined,
+    style: sitGuess ? { opacity: .75, border: "1px dashed currentColor" } : undefined
+  }, situation, sitGuess ? "?" : "") : /*#__PURE__*/React.createElement("span", {
+    className: "badge badge-gray", title: "状況（子付き・空胎・上がり）が未入力で、前年の記録もありません", style: { opacity: .7 }
+  }, "未設定"), (() => {
     // 2026-11-07: 受胎馬は胎齢を節目（28/35/49/63日）で色分け表示（ダッシュボードの自動節目予定の代わり）
     const eff = breedingEffective(c, today);
     if (eff.status !== "受胎" || !eff.insDate) return null;
