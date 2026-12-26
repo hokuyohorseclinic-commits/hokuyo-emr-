@@ -13326,6 +13326,11 @@ function PharmaInputPage({
   }));
   const vehicleFee = vehicleKm ? Math.round(Number(vehicleKm) * 120) : 0;
   const total = items.reduce((s, r) => s + r.price, 0) + vehicleFee;
+  // 2026-12-26 院長指示: 薬品マスターの売値を直したら、薬事カルテにも反映できるようにする（金額は入れた時点で固定なので、違うときは知らせて「今の売値にする」で直す）
+  const curPrice = r => { const d = drugsMaster.find(x => x.id === Number(r.drugId)); return d ? Math.round((d.packPrice || d.pricePerUnit || 0) * Number(r.dose || 0)) : (r.price || 0); };
+  const isStale = r => !!r.drugId && !!drugsMaster.find(x => x.id === Number(r.drugId)) && (Number(r.price) || 0) !== curPrice(r);
+  const staleN = items.filter(isStale).length;
+  const refreshPrice = i => setItems(p => p.map((r, j) => (i == null || j === i) && isStale(r) ? Object.assign({}, r, { price: curPrice(r) }) : r));
 
   // Auto-save
   useEffect(() => {
@@ -13537,7 +13542,9 @@ function PharmaInputPage({
   }, "\u85AC\u54C1\u660E\u7D30"), /*#__PURE__*/React.createElement("button", {
     onClick: addItem,
     className: "btn btn-primary btn-sm"
-  }, "\uFF0B \u85AC\u54C1\u8FFD\u52A0")), items.map((row, i) => {
+  }, "\uFF0B \u85AC\u54C1\u8FFD\u52A0")), staleN ? React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", background: "#fff7ed", border: "1px solid #fdba74", borderRadius: 8, padding: "8px 10px", marginBottom: 8, fontSize: 12, color: "#9a3412" } },
+    React.createElement("span", { style: { fontWeight: 700 } }, "⚠ 薬品マスターの売値と違う金額が " + staleN + " 件あります（入れたあとで売値を直した薬）"),
+    React.createElement("button", { className: "btn btn-sm btn-primary", style: { marginLeft: "auto" }, onClick: () => refreshPrice(null) }, "すべて今の売値にする")) : null, items.map((row, i) => {
     const d = drugsMaster.find(x => x.id === Number(row.drugId));
     return /*#__PURE__*/React.createElement("div", {
       key: i,
@@ -13614,7 +13621,8 @@ function PharmaInputPage({
         marginLeft: "auto",
         fontWeight: 700
       }
-    }, "\xA5", row.price.toLocaleString())));
+    }, isStale(row) ? React.createElement("span", { style: { color: "#c2410c" }, title: "入れたときの金額です。今の売値は ¥" + curPrice(row).toLocaleString() }, "\xA5", row.price.toLocaleString(), " ") : "\xA5" + row.price.toLocaleString()),
+    isStale(row) ? React.createElement("button", { onClick: () => refreshPrice(i), style: { fontSize: 11, padding: "3px 8px", borderRadius: 6, border: "1px solid #f97316", background: "#fff7ed", color: "#c2410c", fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" } }, "↻ 今の売値 ¥" + curPrice(row).toLocaleString() + " にする") : null));
   }), items.some(r => r.drugId) && /*#__PURE__*/React.createElement("div", {
     style: {
       textAlign: "right",
