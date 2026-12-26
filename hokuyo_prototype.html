@@ -37,7 +37,7 @@ tbody tr{border-top:1px solid #f3f4f6}tbody tr:hover{background:#f9fafb}
 select.inp{font-size:16px;min-height:40px;-webkit-appearance:menulist;appearance:menulist}
 .inp-sm{width:100%;padding:6px 10px;border-radius:6px;border:1px solid #d1d5db}
 .lbl{font-size:11px;font-weight:600;color:#6b7280;display:block;margin-bottom:4px}
-.breed-two-col{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}.breed-chart{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;border-top:4px solid #7c3aed}.breed-input{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;border-top:4px solid #0f766e}.bf-row:hover{background:#f0fdfa!important}.breed-chart .bc-item:hover{background:#faf5ff}@media(max-width:1100px){.breed-two-col{grid-template-columns:1fr}.breed-chart,.breed-input{position:static;max-height:none}}
+.breed-two-col{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}.breed-chart{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;border-top:4px solid #7c3aed}.breed-input{position:sticky;top:12px;max-height:calc(100vh - 24px);overflow-y:auto;border-top:4px solid #0f766e}.bf-row:hover{background:#f0fdfa!important}@keyframes vmPulse{0%,100%{box-shadow:0 0 0 0 rgba(220,38,38,.5)}50%{box-shadow:0 0 0 6px rgba(220,38,38,0)}}.breed-chart .bc-item:hover{background:#faf5ff}@media(max-width:1100px){.breed-two-col{grid-template-columns:1fr}.breed-chart,.breed-input{position:static;max-height:none}}
 .modal-overlay{position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:1000}
 .modal{background:#fff;border-radius:16px;padding:24px;width:560px;max-height:85vh;overflow-y:auto;box-shadow:0 20px 60px rgba(0,0,0,.2)}
 .finding-input{width:55px;padding:4px 6px;border:1px solid #d1d5db;border-radius:6px;font-size:12px;text-align:center}
@@ -8125,34 +8125,14 @@ function BreedingInputPage({
       placeholder: "次回予定",
       style: {
         display: "block",
-        width: 65,
-        padding: "4px 6px",
+        width: 120,
+        padding: "6px 8px",
         borderRadius: 6,
         border: "1px solid #d1d5db",
-        fontSize: 12
+        fontSize: 14,
+        minHeight: "44px"
       }
-    })), /*#__PURE__*/React.createElement("div", {
-      style: {
-        flex: 1
-      }
-    }, /*#__PURE__*/React.createElement("label", {
-      style: {
-        fontSize: 10,
-        color: "#6b7280"
-      }
-    }, "\u5099\u8003"), /*#__PURE__*/React.createElement("input", {
-      value: f.memo,
-      onChange: e => upF(i, "memo", e.target.value),
-      placeholder: "\u7A2E\u7261\u99AC\u7B49",
-      style: {
-        display: "block",
-        width: "100%",
-        padding: "4px 6px",
-        borderRadius: 6,
-        border: "1px solid #d1d5db",
-        fontSize: 12
-      }
-    })), findings.length > 1 && /*#__PURE__*/React.createElement("button", {
+    })), /*#__PURE__*/React.createElement("div", { style: { flex: 1 } }), findings.length > 1 && /*#__PURE__*/React.createElement("button", {
       title: "この回の記録を削除",
       onClick: () => {
         // 2026-12-20 院長指示: 削除の確認に内容を出し、ゴミ箱へ。10秒「元に戻す」
@@ -8184,201 +8164,35 @@ function BreedingInputPage({
         fontSize: 18,
         padding: "0 4px"
       }
-    }, "\xD7")), /*#__PURE__*/React.createElement("div", {
-      style: {
-        marginBottom: 10
-      }
-    }, /*#__PURE__*/React.createElement("div", {
-      style: {
-        fontSize: 11,
-        fontWeight: 600,
-        color: "#374151",
-        marginBottom: 6,
-        display: "flex",
-        alignItems: "center",
-        gap: 6
-      }
-    }, "\u51E6\u7F6E\u30FB\u85AC\u5264"), /*#__PURE__*/React.createElement("div", {
-      style: {
-        display: "flex",
-        gap: 5,
-        marginBottom: 8,
-        flexWrap: "wrap"
-      }
-    }, ["直検", "妊鑑", "PG", "hCG", "gnRH", "双胎"].map(p => {
-      const isActive = (f.procedures||[]).includes(p);
-      const colorMap = {
-        "直検": "#16a34a",
-        "妊鑑": "#7c3aed",
-        "PG": "#ec4899",
-        "hCG": "#2563eb",
-        "gnRH": "#f97316",
-        "双胎": "#dc2626"
-      };
-      const activeColor = colorMap[p] || "#2563eb";
-      return /*#__PURE__*/React.createElement("button", {
-        key: p,
-        onClick: () => togProc(i, p),
-        style: {
-          padding: "6px 14px",
-          borderRadius: 6,
-          fontSize: 12,
-          border: "1px solid",
-          cursor: "pointer",
-          minHeight: "40px",
-          background: isActive ? activeColor : "#fff",
-          color: isActive ? "#fff" : "#374151",
-          borderColor: isActive ? activeColor : "#d1d5db",
-          fontWeight: isActive ? 600 : 400
-        }
-      }, p);
-    })), /*#__PURE__*/React.createElement("div", {
-      style: {
-        display: "flex",
-        gap: 3,
-        flexWrap: "wrap"
-      }
-    }, BREEDING_ITEMS.filter(p => !["直検", "妊鑑", "PG", "hCG", "gnRH", "双胎"].includes(p)).map(p => /*#__PURE__*/React.createElement("button", {
-      key: p,
-      onClick: () => togProc(i, p),
-      style: {
-        padding: "3px 8px",
-        borderRadius: 4,
-        fontSize: 10,
-        border: "1px solid",
-        cursor: "pointer",
-        background: (f.procedures||[]).includes(p) ? "#2563eb" : "#fff",
-        color: (f.procedures||[]).includes(p) ? "#fff" : "#374151",
-        borderColor: (f.procedures||[]).includes(p) ? "#2563eb" : "#d1d5db"
-      }
-    }, p)))), /*#__PURE__*/React.createElement("div", {
-      style: {
-        display: "flex",
-        gap: 4,
-        alignItems: "center",
-        marginBottom: 10
-      }
-    }, /*#__PURE__*/React.createElement("label", {
-      className: "check-item",
-      style: {
-        padding: "3px 8px",
-        borderRadius: 6,
-        border: f.insem ? "2px solid #ec4899" : "1px solid #d1d5db",
-        background: f.insem ? "#fce7f3" : "#fff"
-      }
-    }, /*#__PURE__*/React.createElement("input", {
-      type: "checkbox",
-      checked: f.insem,
-      onChange: e => handleInsemToggle(i, e.target.checked)
-    }), /*#__PURE__*/React.createElement("span", {
-      style: {
-        fontWeight: f.insem ? 700 : 400,
-        color: f.insem ? "#9d174d" : "#374151"
-      }
-    }, "\u7A2E\u4ED8\u2642")), /*#__PURE__*/React.createElement("label", {
-      className: "check-item",
-      style: {
-        padding: "3px 8px",
-        borderRadius: 6,
-        border: f.concep ? "2px solid #7c3aed" : "1px solid #d1d5db",
-        background: f.concep ? "#ede9fe" : "#fff"
-      }
-    }, /*#__PURE__*/React.createElement("input", {
-      type: "checkbox",
-      checked: f.concep,
-      onChange: e => handleConcepToggle(i, e.target.checked)
-    }), /*#__PURE__*/React.createElement("span", {
-      style: {
-        fontWeight: f.concep ? 700 : 400,
-        color: f.concep ? "#5b21b6" : "#374151"
-      }
-    }, "\u53D7\u80CE+")), /*#__PURE__*/React.createElement("label", {
-      className: "check-item",
-      style: {
-        padding: "3px 8px",
-        borderRadius: 6,
-        border: f.notConcep ? "2px solid #dc2626" : "1px solid #d1d5db",
-        background: f.notConcep ? "#fee2e2" : "#fff"
-      }
-    }, /*#__PURE__*/React.createElement("input", {
-      type: "checkbox",
-      checked: f.notConcep || false,
-      onChange: e => handleNotConcepToggle(i, e.target.checked)
-    }), /*#__PURE__*/React.createElement("span", {
-      style: {
-        fontWeight: f.notConcep ? 700 : 400,
-        color: f.notConcep ? "#991b1b" : "#374151"
-      }
-    }, "\u4E0D\u53D7\u80CE"))), f.insem && /*#__PURE__*/React.createElement("div", {
-      style: {
-        padding: "6px 10px",
-        background: "#fce7f3",
-        borderRadius: 6,
-        marginBottom: 10,
-        fontSize: 11,
-        color: "#9d174d"
-      }
-    }, "\uD83D\uDC34 \u7A2E\u4ED8\u8A18\u9332 \u2014 \u3053\u306E\u65E5\u3092\u8D77\u70B9\u306B16\u65E5\u5F8C\uFF08", (() => {
-      const d = new Date(f.date);
-      d.setDate(d.getDate() + 16);
-      return d.toISOString().split("T")[0];
-    })(), "\uFF09\u306B\u598A\u5A20\u9451\u5B9A\u304C\u30B9\u30B1\u30B8\u30E5\u30FC\u30EB\u3055\u308C\u307E\u3059"), f.concep && /*#__PURE__*/React.createElement("div", {
-      style: {
-        padding: "6px 10px",
-        background: "#ede9fe",
-        borderRadius: 6,
-        marginBottom: 10,
-        fontSize: 11,
-        color: "#5b21b6"
-      }
-    }, "\u2705 \u53D7\u80CE\u78BA\u8A8D \u2014 \u72B6\u614B\u304C\u300C\u53D7\u80CE\u300D\u306B\u79FB\u884C\u3057\u307E\u3057\u305F"), f.notConcep && /*#__PURE__*/React.createElement("div", {
-      style: {
-        padding: "6px 10px",
-        background: "#fee2e2",
-        borderRadius: 6,
-        marginBottom: 10,
-        fontSize: 11,
-        color: "#991b1b"
-      }
-    }, "\u274C \u4E0D\u53D7\u80CE \u2014 \u72B6\u614B\u304C\u300C\u7D99\u7D9A\u4E2D\u300D\u306B\u623B\u308A\u307E\u3057\u305F\u3002\u6B21\u306E\u7A2E\u4ED8\u30B5\u30A4\u30AF\u30EB\u3078"), /*#__PURE__*/React.createElement("details", {
-      style: {
-        marginBottom: 10,
-        padding: "8px",
-        border: "1px solid #e5e7eb",
-        borderRadius: 6,
-        background: "#fafafa"
-      },
-      open: true
-    }, /*#__PURE__*/React.createElement("summary", {
-      style: {
-        fontSize: 11,
-        fontWeight: 600,
-        color: "#374151",
-        cursor: "pointer",
-        marginBottom: 6,
-        display: "flex",
-        gap: 8,
-        alignItems: "center",
-        flexWrap: "wrap"
-      }
-    }, "\u5375\u5DE3\u30FB\u5B50\u5BAE\u6240\u898B \u25BC", (() => {
-      const parts = [];
-      const ovLParts = ovList(f, "L");
-      const ovRParts = ovList(f, "R");
-      if (ovLParts.length > 0 || f.ovLObs) parts.push("\u5DE6" + (ovLParts.length > 0 ? ovLParts.join("/") : "") + (f.ovLObs ? "(" + f.ovLObs + ")" : ""));
-      if (ovRParts.length > 0 || f.ovRObs) parts.push("\u53F3" + (ovRParts.length > 0 ? ovRParts.join("/") : "") + (f.ovRObs ? "(" + f.ovRObs + ")" : ""));
-      const uParts = [];
-      if (f.estrus) uParts.push("ES" + f.estrus);
-      if (f.fluid) uParts.push("Flu" + f.fluid);
-      if (f.edema) uParts.push("Ed" + f.edema);
-      if (f.cyst) uParts.push("Cy" + f.cyst);
-      if (f.air) uParts.push("Air" + f.air);
-      if (uParts.length > 0) parts.push(uParts.join(" "));
-      if (parts.length === 0) return null;
-      return /*#__PURE__*/React.createElement("span", {style:{fontSize:11,color:"#2563eb",fontWeight:400,marginLeft:4}}, parts.join(" \uFF5C "));
-    })()),
-    // ── 卵巣（左右並び）・子宮・所見 ── 2026-11-13 院長指示: 左右を横に並べ、卵胞を4つまで、所見は自由記入
+    }, "\xD7")), // 2026-12-26 院長指示: 繁殖カルテの入力を見やすく。結果（種付・受胎・不受胎）を上に大きく、処置は種類ごとに同じ大きさでそろえる
     (() => {
+      const E = React.createElement;
+      const secLab = { fontSize: 12, fontWeight: 800, color: "#374151", marginBottom: 6, letterSpacing: ".05em" };
+      const big = (on, label, col, onClick) => E("button", { type: "button", onClick: onClick, style: { flex: "1 1 0", minWidth: 0, minHeight: 56, borderRadius: 10, border: "2px solid " + col, background: on ? col : "#fff", color: on ? "#fff" : col, fontSize: 18, fontWeight: 800, cursor: "pointer", boxShadow: on ? "0 2px 8px rgba(0,0,0,.18)" : "none" } }, (on ? "✓ " : "") + label);
+      const note = (bg, c, t) => E("div", { style: { padding: "6px 10px", background: bg, color: c, borderRadius: 6, marginTop: 6, fontSize: 12, fontWeight: 600 } }, t);
+      const plus16 = (() => { try { const d = new Date(f.date); d.setDate(d.getDate() + 16); return d.toISOString().split("T")[0]; } catch (e) { return ""; } })();
+      const GROUPS = [["診察", "#16a34a", ["直検", "妊鑑", "双胎", "初診", "再診"]], ["ホルモン", "#db2777", ["PG", "hCG", "gnRH", "OX", "FIn5"]], ["子宮処置", "#0891b2", ["洗浄", "注入", "採材", "縫合", "処置"]], ["薬剤", "#7c3aed", ["Pex", "Eex", "GM20", "MC20", "Xy3"]]];
+      const inG = {}; GROUPS.forEach(g => g[2].forEach(p => { inG[p] = 1; }));
+      const extra = BREEDING_ITEMS.filter(p => !inG[p]).concat((f.procedures || []).filter(p => !inG[p] && BREEDING_ITEMS.indexOf(p) < 0 && p !== "種付" && p !== "受胎"));
+      const groups = extra.length ? GROUPS.concat([["その他", "#475569", extra]]) : GROUPS;
+      const pbtn = (p, col) => { const on = (f.procedures || []).includes(p); return E("button", { key: p, type: "button", onClick: () => togProc(i, p), style: { minHeight: 44, borderRadius: 8, fontSize: 14, fontWeight: on ? 800 : 500, border: "1.5px solid " + (on ? col : "#d1d5db"), background: on ? col : "#fff", color: on ? "#fff" : "#374151", cursor: "pointer", padding: "0 4px" } }, p); };
+      return E("div", null,
+        E("div", { style: { marginBottom: 12 } },
+          E("div", { style: secLab }, "結果"),
+          E("div", { style: { display: "flex", gap: 8 } },
+            big(!!f.insem, "♂ 種付", "#db2777", () => handleInsemToggle(i, !f.insem)),
+            big(!!f.concep, "受胎＋", "#16a34a", () => handleConcepToggle(i, !f.concep)),
+            big(!!f.notConcep, "不受胎", "#dc2626", () => handleNotConcepToggle(i, !f.notConcep))),
+          f.insem ? note("#fce7f3", "#9d174d", "🐴 種付の記録 — 16日後（" + plus16 + "）に妊娠鑑定が予定されます") : null,
+          f.concep ? note("#dcfce7", "#166534", "✅ 受胎 — 状態が「受胎」になりました") : null,
+          f.notConcep ? note("#fee2e2", "#991b1b", "❌ 不受胎 — 状態が「継続中」に戻りました。次の種付へ") : null),
+        E("div", { style: { marginBottom: 12 } },
+          E("div", { style: secLab }, "処置・薬剤"),
+          groups.map(g => E("div", { key: g[0], style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 6 } },
+            E("span", { style: { width: 58, flexShrink: 0, fontSize: 11, fontWeight: 700, color: g[1] } }, g[0]),
+            E("div", { style: { flex: 1, minWidth: 0, display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 6 } }, g[2].map(p => pbtn(p, g[1])))))));
+    })(), // 2026-12-26 院長指示: 所見は音声入力で進める前提。メモ欄を大きく上に、卵巣・子宮の選択は「選んで入れる」に折りたたむ
+    /*#__PURE__*/React.createElement("div", null, (() => {
       const E = React.createElement;
       const OV_SIZES = ["","1","1.5","2","2.5","3","3.5","4","4.5","5","5.5","6"];
       const OV_OBS = ["","cl","排卵","黄体","出血体","出血卵胞","卵胞嚢腫","嚢腫様黄体","顆粒膜細胞腫","静止","軟化","波動","充実","退行性黄体","持続性黄体","無排卵性卵胞","二重排卵","卵巣萎縮","移行期卵胞","血腫"];
@@ -8386,52 +8200,55 @@ function BreedingInputPage({
         const keys = side === "L" ? ["ovL","ovL2","ovL3","ovL4"] : ["ovR","ovR2","ovR3","ovR4"];
         const obsKey = side === "L" ? "ovLObs" : "ovRObs";
         const obsVal = f[obsKey] || "";
-        return E("div", {style:{flex:"1 1 280px",minWidth:260,border:"1px solid #e5e7eb",borderRadius:8,padding:8,background:"#fff"}},
-          E("div", {style:{fontSize:12,fontWeight:700,color:accent,marginBottom:6}}, label + "卵巣"),
-          E("div", {style:{display:"flex",flexWrap:"wrap",gap:4,marginBottom:6}},
+        return E("div", {style:{flex:"1 1 240px",minWidth:220,border:"1px solid #e5e7eb",borderRadius:8,padding:8,background:"#fff"}},
+          E("div", {style:{fontSize:13,fontWeight:800,color:accent,marginBottom:6}}, label + "卵巣"),
+          E("div", {style:{display:"grid",gridTemplateColumns:"repeat(4, minmax(0,1fr))",gap:4,marginBottom:6}},
             keys.map((k, n) => E("select", {
               key: k, className: "inp-sm", value: String(f[k] || "").replace("cm",""),
               onChange: e => { const v = e.target.value; upF(i, k, v ? v + "cm" : ""); },
               title: "卵胞" + (n+1),
-              style: {width:74,fontSize:12,padding:"4px 6px",minHeight:"40px"}
+              style: {width:"100%",fontSize:13,padding:"4px 2px",minHeight:"42px"}
             }, OV_SIZES.map(sz => E("option", {key:sz, value:sz}, sz ? sz + "cm" : "卵胞" + (n+1)))))
           ),
           E("div", {style:{display:"flex",gap:4,flexWrap:"wrap"}},
             E("select", {className:"inp-sm", value: OV_OBS.includes(obsVal) ? obsVal : "",
               onChange: e => upF(i, obsKey, e.target.value),
-              style:{flex:"1 1 140px",fontSize:12,padding:"4px 6px",minHeight:"40px"}},
+              style:{flex:"1 1 120px",fontSize:13,padding:"4px 6px",minHeight:"42px"}},
               OV_OBS.map(ob => E("option", {key:ob, value:ob}, ob || "所見—"))),
             E("input", {className:"inp-sm", value: obsVal && !OV_OBS.includes(obsVal) ? obsVal : "",
               onChange: e => upF(i, obsKey, e.target.value), placeholder: "その他所見",
-              style:{flex:"1 1 110px",fontSize:12,padding:"4px 6px",minHeight:"40px"}})
+              style:{flex:"1 1 90px",fontSize:13,padding:"4px 6px",minHeight:"42px"}})
           )
         );
       };
-      return E("div", null,
-        E("div", {style:{fontSize:11,fontWeight:700,color:"#374151",marginBottom:6,marginTop:8}}, "卵巣（卵胞は4つまで）"),
-        E("div", {style:{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}},
-          renderSide("左 ", "L", "#1d4ed8"),
-          renderSide("右 ", "R", "#b45309")
-        ),
-        E("div", {style:{marginBottom:10}},
-          E("div", {style:{fontSize:11,fontWeight:700,color:"#374151",marginBottom:6}}, "子宮"),
-          E("div", {style:{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}},
-            ["estrus","fluid","edema","cyst","air"].map(k => E("div", {key:k, style:{display:"flex",flexDirection:"column",alignItems:"center",gap:2}},
-              E("label", {style:{fontSize:10,color:"#6b7280",fontWeight:600}}, k === "estrus" ? "ES" : k === "fluid" ? "Flu" : k === "edema" ? "Ed" : k === "cyst" ? "Cy" : "Air"),
+      const ovLP = ovList(f, "L"), ovRP = ovList(f, "R");
+      const parts = [];
+      if (ovLP.length || f.ovLObs) parts.push("左" + ovLP.join("/") + (f.ovLObs ? "(" + f.ovLObs + ")" : ""));
+      if (ovRP.length || f.ovRObs) parts.push("右" + ovRP.join("/") + (f.ovRObs ? "(" + f.ovRObs + ")" : ""));
+      const uP = [f.estrus && "ES" + f.estrus, f.fluid && "Flu" + f.fluid, f.edema && "Ed" + f.edema, f.cyst && "Cy" + f.cyst, f.air && "Air" + f.air].filter(Boolean);
+      if (uP.length) parts.push(uP.join(" "));
+      const addVoice = t => setFindings(p => p.map((x, idx) => idx === i ? Object.assign({}, x, { memo: (x.memo || "") + (String(x.memo || "").trim() ? " " : "") + t }) : x));
+      return E("div", { style: { marginBottom: 10 } },
+        E("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" } },
+          E("div", { style: { fontSize: 12, fontWeight: 800, color: "#374151", letterSpacing: ".05em" } }, "所見・メモ"),
+          E(VoiceMemoButton, { onText: addVoice })),
+        E("textarea", {value: f.memo || "", onChange: e => upF(i, "memo", e.target.value),
+          placeholder: "所見や状況（🎤で話すと入ります。例: 左4cm主席卵胞、子宮内にわずかに液体貯留。明後日再検）",
+          rows: 3,
+          style:{width:"100%",boxSizing:"border-box",fontSize:15,lineHeight:1.6,padding:"8px 10px",borderRadius:8,border:"1.5px solid #cbd5e1",resize:"vertical",minHeight:84,background:"#fff"}}),
+        E("details", { open: parts.length > 0, style: { marginTop: 8, padding: 8, border: "1px solid #e5e7eb", borderRadius: 8, background: "#fafafa" } },
+          E("summary", { style: { fontSize: 12, fontWeight: 700, color: "#374151", cursor: "pointer", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" } },
+            "卵巣・子宮を選んで入れる",
+            parts.length ? E("span", { style: { fontSize: 12, color: "#1d4ed8", fontWeight: 600 } }, parts.join("｜")) : E("span", { style: { fontSize: 11, color: "#9ca3af", fontWeight: 400 } }, "（必要なときだけ）")),
+          E("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0 10px" } }, renderSide("左 ", "L", "#1d4ed8"), renderSide("右 ", "R", "#b45309")),
+          E("div", { style: { fontSize: 12, fontWeight: 700, color: "#374151", marginBottom: 6 } }, "子宮"),
+          E("div", { style: { display: "grid", gridTemplateColumns: "repeat(5, minmax(0,1fr))", gap: 6 } },
+            ["estrus","fluid","edema","cyst","air"].map(k => E("div", {key:k, style:{display:"flex",flexDirection:"column",alignItems:"stretch",gap:2}},
+              E("label", {style:{fontSize:11,color:"#6b7280",fontWeight:700,textAlign:"center"}}, k === "estrus" ? "ES" : k === "fluid" ? "Flu" : k === "edema" ? "Ed" : k === "cyst" ? "Cy" : "Air"),
               E("select", {className:"inp-sm", value: f[k] || "", onChange: e => upF(i, k, e.target.value),
-                style:{width:68,fontSize:12,padding:"4px 6px",minHeight:"40px"}},
+                style:{width:"100%",fontSize:14,padding:"4px 2px",minHeight:"42px"}},
                 ["","−","±","+","++","+++"].map(v => E("option", {key:v, value:v}, v || "—")))
-            ))
-          )
-        ),
-        E("div", {style:{marginBottom:8}},
-          E("div", {style:{fontSize:11,fontWeight:700,color:"#374151",marginBottom:4}}, "所見・メモ（自由記入）"),
-          E("textarea", {value: f.memo || "", onChange: e => upF(i, "memo", e.target.value),
-            placeholder: "所見や状況を自由に（例: 左4cm主席卵胞、子宮内にわずかに液体貯留。明後日再検）",
-            rows: 2,
-            style:{width:"100%",boxSizing:"border-box",fontSize:13,lineHeight:1.5,padding:"6px 8px",borderRadius:6,border:"1px solid #d1d5db",resize:"vertical",minHeight:54}})
-        )
-      );
+            )))));
     })()
     , /*#__PURE__*/React.createElement("div", {
       style: {
@@ -14491,6 +14308,24 @@ function DocumentsPage({ cases, horses, farms, drugsMaster, treatmentsMasters, c
   );
 }
 
+// 2026-12-26 院長指示: 所見は音声で入れる。🎤を押して話すと、確定した言葉をメモ欄の後ろに足す（もう一度押すと止める）
+function VoiceMemoButton({ onText }) {
+  const [on, setOn] = React.useState(false);
+  const recRef = React.useRef(null);
+  const cbRef = React.useRef(onText); cbRef.current = onText;
+  React.useEffect(() => () => { try { if (recRef.current) recRef.current.stop(); } catch (e) {} }, []);
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return React.createElement("span", { style: { fontSize: 11, color: "#6b7280" } }, "🎤 キーボードのマイクで音声入力できます");
+  const toggle = () => {
+    if (on) { try { recRef.current.stop(); } catch (e) {} setOn(false); return; }
+    const r = new SR(); r.lang = "ja-JP"; r.continuous = true; r.interimResults = false;
+    r.onresult = ev => { for (let k = ev.resultIndex; k < ev.results.length; k++) if (ev.results[k].isFinal) { const t = String(ev.results[k][0].transcript || "").trim(); if (t) cbRef.current(t); } };
+    r.onend = () => setOn(false); r.onerror = () => setOn(false);
+    recRef.current = r;
+    try { r.start(); setOn(true); } catch (e) { setOn(false); }
+  };
+  return React.createElement("button", { type: "button", onClick: toggle, style: { fontSize: 13, fontWeight: 700, padding: "6px 14px", minHeight: 38, borderRadius: 20, cursor: "pointer", border: "1.5px solid " + (on ? "#dc2626" : "#0f766e"), background: on ? "#dc2626" : "#fff", color: on ? "#fff" : "#0f766e", animation: on ? "vmPulse 1.2s infinite" : "none" } }, on ? "⏹ 止める（聞き取り中…）" : "🎤 音声で入力");
+}
 // ═══════════════ 繁殖カルテ: 経過記録（カルテ風テキスト表示） ═══════════════
 // 2026-12-06 院長指示: 繁殖カルテの所見入力は選んだ1回分だけ開き、ほかは1行で並べる（押すと開く）
 function BreedingFindingRow({ f, onOpen }) {
@@ -14502,7 +14337,7 @@ function BreedingFindingRow({ f, onOpen }) {
   const ov = (L || R) ? "左 " + (L || "－") + "　右 " + (R || "－") : "";
   const ut = [f.estrus && "ES" + f.estrus, f.fluid && "Flu" + f.fluid, f.edema && "Ed" + f.edema, f.cyst && "Cy" + f.cyst, f.air && "Air" + f.air].filter(Boolean).join(" ");
   const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(f.date || "");
-  const bar = f.insem ? "#ec4899" : f.concep ? "#7c3aed" : f.notConcep ? "#ef4444" : "#cbd5e1";
+  const bar = f.insem ? "#db2777" : f.concep ? "#16a34a" : f.notConcep ? "#dc2626" : "#cbd5e1";
   const tag = (t, c, bg) => E("span", { style: { fontSize: 11, fontWeight: 700, color: c, background: bg, borderRadius: 4, padding: "1px 6px" } }, t);
   return E("div", { onClick: onOpen, title: "押すとこの回を開いて編集", className: "bf-row",
     style: { display: "flex", gap: 10, alignItems: "baseline", padding: "8px 10px", marginBottom: 6, borderRadius: 8, borderLeft: "4px solid " + bar, background: "#fff", border: "1px solid #eef0f3", borderLeftWidth: 4, borderLeftColor: bar, cursor: "pointer" } },
@@ -14564,8 +14399,16 @@ function BreedingChartSummary({ findings, insDate, foalDate, bStatus, stallion, 
     return "左 " + (L || "－") + "　右 " + (R || "－");
   };
   const uterus = f => [f.estrus && "ES" + f.estrus, f.fluid && "Flu" + f.fluid, f.edema && "Ed" + f.edema, f.cyst && "Cy" + f.cyst, f.air && "Air" + f.air].filter(Boolean).join(" ");
-  const line = (label, text, color) => E("div", { style: { display: "flex", gap: 6, fontSize: compact ? 13 : 14, lineHeight: 1.6 } },
-    E("span", { style: { color: "#9ca3af", flexShrink: 0, width: 28 } }, label), E("span", { style: { color: color || "#111827", whiteSpace: "pre-wrap" } }, text));
+  const line = (label, text, color) => E("div", { style: { display: "flex", gap: 8, fontSize: compact ? 13 : 15, lineHeight: 1.6 } },
+    E("span", { style: { color: "#94a3b8", flexShrink: 0, width: compact ? 28 : 34, fontSize: compact ? 12 : 13 } }, label), E("span", { style: { color: color || "#111827", whiteSpace: "pre-wrap" } }, text));
+  // 2026-12-26 院長指示: 経過記録はステータスごとに色を変え、文字を大きく（その日の時点の状態：継続中→種付中→受胎／不受胎）
+  const STC = { "継続中": ["#f8fafc", "#94a3b8", "#475569"], "種付中": ["#fdf2f8", "#db2777", "#9d174d"], "受胎": ["#f0fdf4", "#16a34a", "#166534"], "不受胎": ["#fef2f2", "#dc2626", "#991b1b"] };
+  const stAt = {};
+  (() => { let st = "継続中"; rows.slice().reverse().forEach(({ f, i }) => {
+    if (st === "不受胎" && (f.procedures || []).includes("PG")) st = "継続中";
+    if (f.insem) st = "種付中"; if (f.concep) st = "受胎"; if (f.notConcep) st = "不受胎";
+    stAt[i] = st; }); })();
+  const evPill = f => f.insem ? ["♂ 種付", "#db2777"] : f.concep ? ["受胎＋", "#16a34a"] : f.notConcep ? ["不受胎", "#dc2626"] : null;
   return E("div", { className: "card breed-chart", style: { padding: 16 } },
     E("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 } },
       E("h3", { style: compact ? { fontSize: 14, fontWeight: 700 } : { fontSize: 16, fontWeight: 800, color: "#6d28d9" } }, title || "📋 経過記録"),
@@ -14574,6 +14417,7 @@ function BreedingChartSummary({ findings, insDate, foalDate, bStatus, stallion, 
       foalDate && E("div", null, "出産 " + fmtDate(foalDate)),
       insDate && E("div", null, "種付 " + fmtDate(insDate) + (stallion ? "　♂ " + stallion : "")),
       bStatus && E("div", null, "状態 " + bStatus)),
+    !compact && rows.length > 0 && E("div", { style: { display: "flex", gap: 10, flexWrap: "wrap", fontSize: 11, color: "#6b7280", marginBottom: 8 } }, Object.keys(STC).map(k => E("span", { key: k, style: { display: "inline-flex", alignItems: "center", gap: 4 } }, E("span", { style: { width: 12, height: 12, borderRadius: 3, background: STC[k][0], borderLeft: "4px solid " + STC[k][1] } }), k))),
     rows.length === 0 ? E("div", { style: { fontSize: 12, color: "#9ca3af" } }, "記録はまだありません") :
     (compact && !showAll && rows.length > 6 ? [E("button", { key: "more", className: "btn btn-sm btn-secondary", style: { fontSize: 11, marginBottom: 8 }, onClick: () => setShowAll(true) }, "▸ これより前の " + (rows.length - 6) + " 回も表示")] : []).concat((compact && !showAll ? rows.slice(0, 6) : rows).map(({ f, i }, k, arr) => {
       const tags = context(f, i);
@@ -14581,11 +14425,13 @@ function BreedingChartSummary({ findings, insDate, foalDate, bStatus, stallion, 
       const ov = ovary(f), ut = uterus(f);
       const isLatest = k === 0 && !compact;   // 降順なので先頭が最新
       const isAct = onPick && i === activeIndex;
-      return E("div", { key: i, className: onPick ? "bc-item" : undefined, onClick: onPick ? () => onPick(i) : undefined, title: onPick ? "押すと左でこの回を開きます" : undefined, style: { borderLeft: "3px solid " + (isAct ? "#0f766e" : f.insem ? "#ec4899" : f.concep ? "#7c3aed" : f.notConcep ? "#ef4444" : isLatest ? "#22c55e" : "#e5e7eb"), padding: "6px 6px 6px 10px", marginBottom: 8, cursor: onPick ? "pointer" : "default", background: isAct ? "#ccfbf1" : isLatest ? "#f0fdf4" : "transparent", borderRadius: "0 6px 6px 0" } },
-        E("div", { style: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 2 } },
-          E("span", { style: { fontSize: compact ? 13 : 15, fontWeight: 700, color: "#111827", fontVariantNumeric: "tabular-nums" } }, fmtDate(f.date)),
+      const sc = STC[stAt[i]] || STC["継続中"], pill = evPill(f);
+      return E("div", { key: i, className: onPick ? "bc-item" : undefined, onClick: onPick ? () => onPick(i) : undefined, title: onPick ? "押すと左でこの回を開きます" : undefined, style: { borderLeft: (compact ? 4 : 6) + "px solid " + (isAct ? "#0f766e" : sc[1]), padding: compact ? "6px 8px 6px 10px" : "10px 12px", marginBottom: 8, cursor: onPick ? "pointer" : "default", background: isAct ? "#ccfbf1" : sc[0], borderRadius: "0 8px 8px 0", boxShadow: isAct ? "0 0 0 2px #0f766e inset" : "none" } },
+        E("div", { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 4 } },
+          E("span", { style: { fontSize: compact ? 14 : 18, fontWeight: 800, color: "#111827", fontVariantNumeric: "tabular-nums" } }, fmtDate(f.date)),
+          pill ? E("span", { style: { fontSize: compact ? 12 : 14, fontWeight: 800, color: "#fff", background: pill[1], borderRadius: 12, padding: compact ? "1px 8px" : "2px 12px" } }, pill[0]) : E("span", { style: { fontSize: compact ? 11 : 12, fontWeight: 700, color: sc[2], border: "1px solid " + sc[1], borderRadius: 12, padding: "0 8px", background: "#fff" } }, stAt[i]),
           onPick && i === activeIndex ? E("span", { style: { fontSize: 11, fontWeight: 700, color: "#fff", background: "#0f766e", borderRadius: 4, padding: "1px 6px" } }, "✏️ 編集中") : null,
-          tags.map(([t, c]) => E("span", { key: t, style: { fontSize: 11, fontWeight: 600, color: c } }, t))),
+          tags.filter(([t]) => t !== "種付♂" && t !== "受胎＋" && t !== "不受胎").map(([t, c]) => E("span", { key: t, style: { fontSize: compact ? 11 : 13, fontWeight: 700, color: c } }, t))),
         procs.length > 0 && line("処置", procs.join("・")),
         ov && line("卵巣", ov, "#1d4ed8"),
         ut && line("子宮", ut, "#1d4ed8"),
