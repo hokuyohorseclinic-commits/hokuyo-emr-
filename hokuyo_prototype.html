@@ -2427,6 +2427,20 @@ var FM_VEHICLE_DRUG_ID = 90000;
 function fmDrugName(dr) { if (!dr) return ""; return dr.fmName || FM_DRUG_NAMES[dr.id] || dr.name || ""; }
 function fmTreatName(t, tm) { var m = t && t.id != null ? tm.find(function (x) { return x.id === t.id; }) : null; return (m && m.fmName) || (t && FM_TREAT_NAMES[t.id]) || (t && t.name) || ""; }
 function fmDate(s) { return s ? String(s).replace(/-/g, "/") : ""; }
+// 2026-12-31 院長指示: 締め後の追加分が翌月に載らない件。11月まではFileMakerで請求済み（アプリでは「締め」を押していない）なので、
+//   その期間の日付でアプリに後から入れたカルテ（FM由来でない・FMへ未書き出し）は「○月分追加」として次の請求に載せる
+var FM_ERA_END = "2026-11-30", FM_LATE_FROM = "2026-10-21";   // 後から入れた分を拾うのはFileMaker最後の請求月（11月分）だけ（それより前はFMにも入力していたため）
+function fmBillYm(cycle, date) {   // その日付がどの請求月に入るか（20日〆は21日以降を翌月分）
+  var y = Number(String(date).slice(0, 4)), m = Number(String(date).slice(5, 7)), d = Number(String(date).slice(8, 10));
+  if (cycle === "20日〆" && d > 20) { m++; if (m > 12) { m = 1; y++; } }
+  return { y: y, m: m };
+}
+function fmEraBilled(farm, date, billingActual) {   // FM時代にFileMakerで請求済みの月の日付か
+  if (!farm || !date || date > FM_ERA_END || date < FM_LATE_FROM) return null;
+  var ym = fmBillYm(farm.billingCycle || "末〆", date);
+  var e = (((billingActual || {})[ym.y] || {})[farm.id] || {})[ym.m];
+  return e && e.monthly != null ? ym : null;
+}
 function buildFmExport(p) {
   var from = p.from, to = p.to, onlyNew = p.onlyNew;
   var hm = {}; (p.horses || []).forEach(function (h) { hm[h.id] = h; });
@@ -2437,7 +2451,15 @@ function buildFmExport(p) {
   var knownT = {}; FM_KNOWN_TREAT_IDS.forEach(function (i) { knownT[i] = 1; });
   var recs = [], marks = [], maxSlot = 1;
   var w = { horse: {}, drug: {}, treat: {}, breed: {}, noFarm: 0 };
-  var cnt = { 一般: 0, 薬事: 0, 繁殖: 0, skipped: 0 };
+  var cnt = { 一般: 0, 薬事: 0, 繁殖: 0, skipped: 0, late: 0 }, lateTotal = 0;
+  // 2026-12-31: FM時代に請求済みの月の日付で、後から入れた未書き出しの分 → 期間の初日の日付で出す（元の日付は備考へ）
+  var lateOf = function (c, date, fe) {
+    if (!onlyNew || fe || !date || date >= from) return null;
+    var h0 = hm[c.horseId], fid0 = c.farmId || (h0 && h0.farmId);
+    var ym = fmEraBilled(fm[fid0], date, p.billingActual);
+    return ym ? { label: ym.m + "月分追加（元の日付 " + fmDate(date) + "）" } : null;
+  };
+  var lateMark = function (r, lt, amt) { if (!lt) return; r["診療日"] = fmDate(from); r["備考"] = "【" + lt.label + "】" + (r["備考"] ? " " + r["備考"] : ""); cnt.late++; lateTotal += Number(amt) || 0; };
   function head(c, date, state) {
     var h = hm[c.horseId];
     var fid = c.farmId || (h && h.farmId) || "";
@@ -2459,7 +2481,8 @@ function buildFmExport(p) {
     if (!c || c._deleted || c.draft || c.source === "FM") return;
     if (c.type === "一般") {
       (c.visits || []).forEach(function (v, vi) {
-        if (!v.date || v.date < from || v.date > to) return;
+        var lt = lateOf(c, v.date, v.fmExp);
+        if (!lt && (!v.date || v.date < from || v.date > to)) return;
         if (onlyNew && v.fmExp) { cnt.skipped++; return; }
         var r = head(c, v.date, "一般");
         r["初診再診"] = v.visitType === "初診" || v.visitType === "再診" ? v.visitType : "";
@@ -2480,11 +2503,13 @@ function buildFmExport(p) {
         }
         if (n > maxSlot) maxSlot = n;
         r["参考_アプリ金額"] = calcVisitTotal(v, p.drugsMaster || []);
+        lateMark(r, lt, r["参考_アプリ金額"]);
         recs.push(r); marks.push({ id: c.id, k: "v", i: vi }); cnt.一般++;
       });
     } else if (c.type === "薬事") {
       var d0 = c.openDate || "";
-      if (!d0 || d0 < from || d0 > to) return;
+      var ltP = lateOf(c, d0, c.fmExp);
+      if (!ltP && (!d0 || d0 < from || d0 > to)) return;
       if (onlyNew && c.fmExp) { cnt.skipped++; return; }
       var r = head(c, d0, "薬事"), k = 0, km = 0, adj = 0;
       (c.pharmaItems || []).forEach(function (x) {
@@ -2498,10 +2523,12 @@ function buildFmExport(p) {
       if (adj) r["調整費一般"] = adj;
       if (c.note) r["備考"] = c.note;
       r["参考_アプリ金額"] = calcCaseTotal(c, p.drugsMaster || []);
+      lateMark(r, ltP, r["参考_アプリ金額"]);
       recs.push(r); marks.push({ id: c.id, k: "c" }); cnt.薬事++;
     } else if (c.type === "繁殖") {
       (c.findings || []).forEach(function (f, fi) {
-        if (!f.date || f.date < from || f.date > to) return;
+        var ltB = f.draft ? null : lateOf(c, f.date, f.fmExp);
+        if (!ltB && (!f.date || f.date < from || f.date > to)) return;
         if (onlyNew && f.fmExp) { cnt.skipped++; return; }
         var r = head(c, f.date, "繁殖");
         r["カルテ年"] = c.season || String(f.date).slice(0, 4);
@@ -2518,6 +2545,7 @@ function buildFmExport(p) {
         var memo = [f.memo, f.ovLObs ? "左:" + f.ovLObs : "", f.ovRObs ? "右:" + f.ovRObs : ""].filter(Boolean).join(" ");
         if (memo) r["備考"] = memo;
         r["参考_アプリ金額"] = calcBreedingVisitTotal(f, INIT_BREEDING_TREATMENTS);
+        lateMark(r, ltB, r["参考_アプリ金額"]);
         recs.push(r); marks.push({ id: c.id, k: "f", i: fi }); cnt.繁殖++;
       });
     }
@@ -2527,7 +2555,7 @@ function buildFmExport(p) {
   for (var s = 1; s <= maxSlot; s++) cols.push("処置" + s, "薬" + s, "薬量" + s);
   cols = cols.concat(FM_BREED_COLS, ["参考_牧場名", "参考_担当", "参考_アプリ金額", "参考_アプリカルテID"]);
   var total = recs.reduce(function (s2, r) { return s2 + (Number(r["参考_アプリ金額"]) || 0); }, 0);
-  return { recs: recs, cols: cols, marks: marks, warn: w, cnt: cnt, total: total };
+  return { recs: recs, cols: cols, marks: marks, warn: w, cnt: cnt, total: total, lateTotal: lateTotal };
 }
 function openFmExportDialog(p) {
   var old = document.getElementById("__fmexp"); if (old) old.remove();
@@ -2546,11 +2574,12 @@ function openFmExportDialog(p) {
   var $ = function (id) { return document.getElementById(id); };
   var res = null;
   function refresh() {
-    res = buildFmExport({ cases: p.cases, horses: p.horses, farms: p.farms, drugsMaster: p.drugsMaster, treatmentsMaster: p.treatmentsMaster, from: $("__fmexp_from").value, to: $("__fmexp_to").value, onlyNew: $("__fmexp_new").checked });
+    res = buildFmExport({ cases: p.cases, horses: p.horses, farms: p.farms, drugsMaster: p.drugsMaster, treatmentsMaster: p.treatmentsMaster, billingActual: p.billingActual, from: $("__fmexp_from").value, to: $("__fmexp_to").value, onlyNew: $("__fmexp_new").checked });
     var w = res.warn, L = [];
     L.push("書き出す件数： 一般 " + res.cnt.一般 + " 回／薬事 " + res.cnt.薬事 + " 件／繁殖 " + res.cnt.繁殖 + " 回（計 " + res.recs.length + " レコード）");
     L.push("アプリ上の金額合計（税抜）： ¥" + res.total.toLocaleString());
     if (res.cnt.skipped) L.push("書き出し済みのため除外： " + res.cnt.skipped + " 件");
+    if (res.cnt.late) L.push("FileMakerで請求済みの月に後から入れた分： " + res.cnt.late + " 件（¥" + res.lateTotal.toLocaleString() + "）→ 診療日を " + fmDate($("__fmexp_from").value) + " にして、備考に「○月分追加・元の日付」を書いて出します");
     var hk = Object.keys(w.horse), dk = Object.keys(w.drug), tk = Object.keys(w.treat), bk = Object.keys(w.breed);
     if (hk.length || dk.length || tk.length || bk.length || w.noFarm) L.push("\n⚠ 取込前に確認してください");
     if (hk.length) L.push("・FileMakerに無い馬（先にFMで馬を登録してください）： " + hk.join("、"));
@@ -8549,10 +8578,29 @@ function BillingPage({
   };
   // 締め後追加を載せる月＝その締め月より後の、まだ締めていない最初の月
   const lateTarget = (fid, y, m) => { let yy = y, mm = m; for (let k = 0; k < 36; k++) { mm++; if (mm > 12) { mm = 1; yy++; } if (!closedRec(fid, yy, mm)) return ymKey(yy, mm); } return ""; };
+  // FileMakerで請求済みの月（FM時代）に後から入れたカルテ。アプリで締めた月の「○月分追加」に載せた分は除く
+  const fmEraLate = (farm) => {
+    const ids = new Set(horses.filter(h => h.farmId === farm.id).map(h => h.id));
+    const bm = typeof INIT_BREEDING_TREATMENTS !== "undefined" ? INIT_BREEDING_TREATMENTS : [];
+    const acc = {};
+    const add = (c, date, amt) => { if (!amt) return; const ym0 = fmEraBilled(farm, date, billingActual); if (!ym0 || closedRec(farm.id, ym0.y, ym0.m)) return; const k = ymKey(ym0.y, ym0.m) + "|" + c.id; acc[k] = (acc[k] || 0) + amt; };
+    cases.forEach(c => {
+      if (!c || c.source === "FM" || c.draft || c._deleted || !caseBelongsToFarm(c, farm.id, ids)) return;
+      if (c.type === "一般") (c.visits || []).forEach(v => { if (v.date && !v.fmExp) add(c, v.date, calcVisitTotal(v, drugsMaster)); });
+      else if (c.type === "繁殖") (c.findings || []).forEach(f => { if (f.date && !f.fmExp && !f.draft) add(c, f.date, calcBreedingVisitTotal(f, bm)); });
+      else if (c.type === "薬事" && !c.fmExp) add(c, getCaseDate(c), (c.pharmaItems || []).reduce((ss, pi) => ss + (pi.price || 0), 0));
+    });
+    const billed = new Set();
+    closedMonths.forEach(r => { if (r.reopened || Number(r.farmId) !== Number(farm.id)) return; (r.lateItems || []).forEach(it => billed.add(it.ym + "|" + it.caseId)); });
+    return Object.keys(acc).filter(k => !billed.has(k)).map(k => ({ ym: k.split("|")[0], caseId: Number(k.split("|")[1]), diff: acc[k], fmEra: true }));
+  };
+  // FM時代の追加を載せる月＝FM時代より後の、アプリでまだ締めていない最初の月
+  const fmLateTarget = (fid, ym) => { let yy = Number(ym.slice(0, 4)), mm = Number(ym.slice(5, 7)); for (let k = 0; k < 36; k++) { mm++; if (mm > 12) { mm = 1; yy++; } const f0 = farms.find(f => f.id === fid); const per = getPeriod((f0 && f0.billingCycle) || "末〆", yy, mm); if (per.end <= FM_ERA_END) continue; if (!closedRec(fid, yy, mm)) return ymKey(yy, mm); } return ""; };
   // 未締めの月 y-m に載る締め後追加
   const lateFor = (farm, y, m) => {
     if (closedRec(farm.id, y, m)) return [];
     const key = ymKey(y, m), out = [];
+    fmEraLate(farm).forEach(it => { if (fmLateTarget(farm.id, it.ym) === key) out.push(it); });
     const self = closedMonths.find(c => c.key === closedKey(farm.id, y, m));
     if (self && self.reopened && self.lateItems) self.lateItems.forEach(it => out.push(it));   // 締めを解除した月：前に載せた分を残す
     closedMonths.forEach(r => {
@@ -15465,7 +15513,7 @@ function App() {
   // ・FM_IMPORT_LIMIT（2026-11-30）より後の日付は取込対象外：11月分はFileMakerが正（2026-12-02 院長指示で上書き）、12月以降のアプリ入力分を保護するため、
   //   JSON 側の 11月以降のカルテ・経過記録は読み飛ばし、既存の 11月以降のカルテは置換・削除しない
   // ═══ FileMaker用書き出し（2026-12-02）：書き出したら行に fmExp を付ける ═══
-  const exportFmFile = () => openFmExportDialog({ cases, horses, farms, drugsMaster, treatmentsMaster,
+  const exportFmFile = () => openFmExportDialog({ cases, horses, farms, drugsMaster, treatmentsMaster, billingActual,
     onMark: (marks, day) => {
       const by = {}; marks.forEach(m => { (by[m.id] = by[m.id] || []).push(m); });
       setCases(prev => prev.map(c => {
