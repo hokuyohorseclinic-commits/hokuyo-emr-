@@ -2429,6 +2429,8 @@ function fmTreatName(t, tm) { var m = t && t.id != null ? tm.find(function (x) {
 function fmDate(s) { return s ? String(s).replace(/-/g, "/") : ""; }
 // 2026-12-31 院長指示: 締め後の追加分が翌月に載らない件。11月まではFileMakerで請求済み（アプリでは「締め」を押していない）なので、
 //   その期間の日付でアプリに後から入れたカルテ（FM由来でない・FMへ未書き出し）は「○月分追加」として次の請求に載せる
+// 2026-12-31 院長指示: 北洋牧場は自社なので、請求は売上に計上するが入金処置はしない → 毎月「入金済み」扱い（未入金・繰越に残さない）
+function isSelfPaidFarm(farm) { return !!farm && (farm.selfPaid === true || String(farm.name || "").replace(/\s/g, "") === "北洋牧場"); }
 var FM_ERA_END = "2026-11-30", FM_LATE_FROM = "2026-10-21";   // 後から入れた分を拾うのはFileMaker最後の請求月（11月分）だけ（それより前はFMにも入力していたため）
 function fmBillYm(cycle, date) {   // その日付がどの請求月に入るか（20日〆は21日以降を翌月分）
   var y = Number(String(date).slice(0, 4)), m = Number(String(date).slice(5, 7)), d = Number(String(date).slice(8, 10));
@@ -8640,6 +8642,17 @@ function BillingPage({
 
   // 繰越計算: 期首繰越 + 各月(請求-入金) を積算
   const calcCarryover = (farmId, upToYear, upToMonth) => {
+    // 自社（北洋牧場）：前月分は毎月入金済み扱い → 前回請求額＝前月の今月分だけ（それより前の残高は持ち越さない）
+    const farmSP = farms.find(f => f.id === farmId);
+    if (isSelfPaidFarm(farmSP)) {
+      const py = upToMonth === 1 ? upToYear - 1 : upToYear, pm = upToMonth === 1 ? 12 : upToMonth - 1;
+      if (py < 2026) return 0;
+      const baP = (((billingActual || {})[py] || {})[farmId] || {})[pm];
+      if (baP && baP.monthly != null) return Number(baP.monthly) || 0;
+      const bP = calcFarmMonthBilling(farmSP, py, pm);
+      const adjP = baP ? ((baP.appAdj != null && baP.appAdj !== "") ? Number(baP.appAdj) || 0 : Number(baP.adj) || 0) : 0;
+      return bP.total + Math.floor(bP.total * 0.1) + adjP;
+    }
     let balance = carryover[farmId] || 0; // 期首残高(2025年末)
     const startY = 2026;
     const startM = 1;
@@ -8725,15 +8738,17 @@ function BillingPage({
       const pendingLateTotal = pendingLateItems.reduce((s, it) => s + it.diff, 0);
       const pendingTarget = recC && pendingLateTotal ? lateTarget(farm.id, y, m) : "";
       const caseCount = generalCases.length + breedingCases.length + pharmaCases.length;
-      const monthPayments = calcFarmMonthPayments(farm.id, y, m);
+      const selfPaid = isSelfPaidFarm(farm);
       const prevInvoice = calcCarryover(farm.id, y, m);        // 前回請求額（税込）
+      const monthPayments = selfPaid ? prevInvoice : calcFarmMonthPayments(farm.id, y, m);   // 自社は前回分を毎月入金済み扱い
       const prevCarryover = prevInvoice - monthPayments;         // 繰越額＝前回請求額−今回ご入金額（FMと同じ）
       const adjInfo = getAppAdj(farm.id, y, m);
       const adjustment = adjInfo.amount;               // 税込
       const invoiceTotal = prevCarryover + taxIncl(total) + adjustment;   // 今回ご請求額（税込）＝FileMakerの「今回請求額」
-      const nextCarryover = invoiceTotal;
+      const nextCarryover = selfPaid ? 0 : invoiceTotal;   // 自社は今月分も入金済み扱い（未入金・売掛に残さない）
       return {
         farm,
+        selfPaid,
         period,
         generalCases,
         breedingCases,
@@ -10316,8 +10331,8 @@ function BillingPage({
     }
   }, "\u5F53\u6708\u5165\u91D1"), /*#__PURE__*/React.createElement("th", null, "\u72B6\u614B"), /*#__PURE__*/React.createElement("th", null, "\u64CD\u4F5C"))), /*#__PURE__*/React.createElement("tbody", null, filteredBilling.map(fb => {
     const balance = fb.nextCarryover;
-    const status = balance <= 0 ? "完済" : fb.monthPayments > 0 ? "一部入金" : "未入金";
-    const statusColor = balance <= 0 ? "green" : fb.monthPayments > 0 ? "orange" : "red";
+    const status = fb.selfPaid ? "自社（入金済み扱い）" : balance <= 0 ? "完済" : fb.monthPayments > 0 ? "一部入金" : "未入金";
+    const statusColor = fb.selfPaid || balance <= 0 ? "green" : fb.monthPayments > 0 ? "orange" : "red";
     return /*#__PURE__*/React.createElement("tr", {
       key: fb.farm.id
     }, /*#__PURE__*/React.createElement("td", {
