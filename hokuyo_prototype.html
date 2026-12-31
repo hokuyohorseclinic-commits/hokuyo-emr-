@@ -2239,6 +2239,9 @@ function prevSeasonCase(cases, horseId, season){
   return best;
 }
 // 前シーズンの結果をまとめる（一覧の「前年」列・繰越・カルテ上部の表示に使う）
+// 2026-12-31 院長指示: 繁殖のステータスは「継続中・種付中・受胎・不受胎」の4つ。古い呼び名は読み替える（データは書き換えない）
+//   妊娠中→受胎、空胎・配合しない→不受胎、新規・空欄→継続中
+function normBStatus(s){ s=String(s||""); if(s==="妊娠中") return "受胎"; if(s==="空胎"||s==="配合しない") return "不受胎"; if(!s||s==="新規"||s==="未設定") return "継続中"; return s; }
 function sitFromPrev(pi){ if(!pi) return ""; if(pi.result==="受胎") return "子付き"; if(pi.result==="不受胎"||pi.result==="未種付"||pi.result==="配合しない") return "空胎"; return ""; }
 function prevSeasonInfo(c, cases){
   if(c.prevSeason&&c.prevSeason.season) return c.prevSeason;
@@ -2247,7 +2250,7 @@ function prevSeasonInfo(c, cases){
   var e=breedingEffective(pc);
   var st=e.status;
   var result= st==="受胎"?"受胎": st==="不受胎"?"不受胎": (e.insDate?"未判定":"未種付");
-  if(pc.breedingStatus==="配合しない") result="配合しない";
+  if(pc.breedingStatus==="配合しない") result="不受胎";   // 2026-12-31: 配合しないは不受胎に分類
   return {season:breedingSeasonOf(pc), result:result, insDate:e.insDate||"", stallion:pc.stallion||"", judgeDate:e.judgeDate||"", caseId:pc.id, foalingDate:pc.foalingDate||""};
 }
 function addDaysStr(ds,n){var d=new Date(ds+"T00:00:00");d.setDate(d.getDate()+n);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
@@ -2262,14 +2265,17 @@ function breedingEffective(c, todayS){
     if(f.concep){lastJudge=f.date;judge="+";}
     if(f.notConcep){lastJudge=f.date;judge="-";}
   });
-  var manual=(c.breedingStatus==="受胎"||c.breedingStatus==="不受胎"||c.breedingStatus==="種付中");
+  var bsN=normBStatus(c.breedingStatus);   // 2026-12-31: 妊娠中→受胎、空胎→不受胎 として扱う
+  var manual=(bsN==="受胎"||bsN==="不受胎"||bsN==="種付中");
   var insDate=lastIns||(manual?(c.inseminationDate||""):"");
   var st;
   if(judge==="+") st="受胎";
   else if(judge==="-") st="不受胎";
   else if(lastIns) st="種付中";
-  else st=manual?c.breedingStatus:"継続中";
-  if(c.breedingStatus==="配合しない"||c.breedingStatus==="診療終了"||c.breedingStatus==="終了") st=c.breedingStatus;
+  else st=manual?bsN:"継続中";
+  if(c.breedingStatus==="配合しない") st="不受胎";   // 2026-12-31: 配合しないは不受胎に分類
+  else if(c.breedingStatus==="診療終了"||c.breedingStatus==="終了") st=c.breedingStatus;
+  if(c.seasonEnd && judge!=="+" && st!=="受胎") st="不受胎";   // シーズン終了で不受胎に確定したカルテ
   return {status:st,insDate:insDate,judgeDate:lastJudge,lastDate:lastDate,findings:fs};
 }
 function breedingNextEvent(c, todayS){
@@ -6931,7 +6937,8 @@ function BreedingListPage({
   // Status summary counts (状態 = workflow state)
   const statusCounts = {};
   breedingCases.forEach(c => {
-    statusCounts[c.breedingStatus || "未設定"] = (statusCounts[c.breedingStatus || "未設定"] || 0) + 1;
+    const k = normBStatus(c.breedingStatus);
+    statusCounts[k] = (statusCounts[k] || 0) + 1;
   });
   // 状況 counts (condition)
   const sitCounts = {}, sitGuessCounts = {};
@@ -6946,7 +6953,7 @@ function BreedingListPage({
     if (filterFarm && e.f?.name !== filterFarm) return false;
     if (filterStatus && (e.situation || "未設定") !== filterStatus) return false;
     if (filterUnres && !e.unres) return false;
-    if (filterBStatus && (e.c.breedingStatus || "未設定") !== filterBStatus) return false;
+    if (filterBStatus && normBStatus(e.c.breedingStatus) !== filterBStatus) return false;
     if (filter15Day && !e.is15Day) return false;
     if (filterVet && (e.c.vet || "佐藤") !== filterVet) return false;
     return true;
@@ -6979,7 +6986,7 @@ function BreedingListPage({
         v = (a.f?.name || "").localeCompare(b.f?.name || "");
         break;
       case "bstatus":
-        v = (a.c.breedingStatus || "").localeCompare(b.c.breedingStatus || "");
+        v = ["継続中", "種付中", "受胎", "不受胎"].indexOf(normBStatus(a.c.breedingStatus)) - ["継続中", "種付中", "受胎", "不受胎"].indexOf(normBStatus(b.c.breedingStatus));
         break;
       case "prev":
         v = ((a.prevInfo && a.prevInfo.result) || "ｚ").localeCompare((b.prevInfo && b.prevInfo.result) || "ｚ") || ((a.prevInfo && a.prevInfo.insDate) || "").localeCompare((b.prevInfo && b.prevInfo.insDate) || "");
@@ -7213,9 +7220,10 @@ function BreedingListPage({
       marginLeft: 16,
       alignItems: "center"
     }
-  }, /*#__PURE__*/React.createElement("span", {style:{fontSize:11,color:"#6b7280",fontWeight:600}}, "\u30B9\u30C6\u30FC\u30BF\u30B9:"), ["種付中","受胎","不受胎"].map(st => {
+  }, /*#__PURE__*/React.createElement("span", {style:{fontSize:11,color:"#6b7280",fontWeight:600}}, "\u30B9\u30C6\u30FC\u30BF\u30B9:"), ["継続中","種付中","受胎","不受胎"].map(st => {
     const cnt = statusCounts[st] || 0;
     const cols = {
+      継続中:{bg:"linear-gradient(135deg,#f1f5f9,#e2e8f0)",bc:"#94a3b8",c:"#475569",icon:""},
       種付中:{bg:"linear-gradient(135deg,#fce7f3,#fbcfe8)",bc:"#ec4899",c:"#9d174d",icon:"💉"},
       受胎:  {bg:"linear-gradient(135deg,#dcfce7,#bbf7d0)",bc:"#22c55e",c:"#166534",icon:"🎉"},
       不受胎:{bg:"linear-gradient(135deg,#fee2e2,#fecaca)",bc:"#ef4444",c:"#991b1b",icon:""}
@@ -7238,7 +7246,16 @@ function BreedingListPage({
         boxShadow: active ? "0 2px 8px rgba(0,0,0,0.1)" : "none"
       }
     }, s.icon ? s.icon+" " : "", st, " ", /*#__PURE__*/React.createElement("span", {style:{fontWeight:800,fontSize:15}}, cnt));
-  })), (() => {
+  }), (() => {
+    // 2026-12-31 院長指示: シーズン終了時、継続中・種付中のまま残った馬を不受胎で確定する
+    const left = breedingCases.filter(c => { const k = normBStatus(c.breedingStatus); const e = breedingEffective(c); return (k === "継続中" || k === "種付中") && e.status !== "受胎" && e.status !== "不受胎"; });
+    if (!left.length || !onBulkStatusChange) return null;
+    return /*#__PURE__*/React.createElement("button", {
+      type: "button", title: "種付をやめた馬など、継続中・種付中のまま残っている馬を「不受胎」で確定します",
+      onClick: () => { if (confirm("シーズン終了の確定\n\n継続中・種付中のまま残っている " + left.length + " 頭を「不受胎」で確定します。\n（あとからカルテで受胎などに直せます）\n\nよろしいですか？")) onBulkStatusChange(left.map(c => c.id), "不受胎", { seasonEnd: true }); },
+      style: { padding: "8px 14px", borderRadius: 10, border: "2px solid #ef4444", background: "#fff", fontSize: 12, fontWeight: 700, color: "#991b1b", cursor: "pointer" }
+    }, "🏁 シーズン終了：残り " + left.length + " 頭を不受胎に確定");
+  })()), (() => {
     // 2026-11-12 院長指示: 妊鑑の記録はあるのに受胎／不受胎が入っていないカルテの頭数
     // 2026-12-26 院長指示: 押すと結果未入力のカルテだけに絞る（もう一度押すと解除）
     const n = unresCount;
@@ -7330,7 +7347,7 @@ function BreedingListPage({
     filtered.forEach(e => {
       const si = e.situation || "";
       if (si) sit[si] = (sit[si] || 0) + 1;
-      const bs = e.c.breedingStatus || "未設定";
+      const bs = normBStatus(e.c.breedingStatus);
       st[bs] = (st[bs] || 0) + 1;
     });
     const label = [filterFarm, filterVet && (filterVet + "先生"), filterStatus, filterBStatus, filter15Day && "鑑定時期", filterUnres && "結果未入力"].filter(Boolean).join(" ／ ") || "絞り込み";
@@ -7352,8 +7369,8 @@ function BreedingListPage({
   selectedIds.length > 0 && /*#__PURE__*/React.createElement("div", {style:{display:"flex",gap:8,alignItems:"center",padding:"10px 14px",background:"#eff6ff",borderRadius:10,marginBottom:10,flexWrap:"wrap"}},
     /*#__PURE__*/React.createElement("strong", {style:{fontSize:13,color:"#1e40af"}}, selectedIds.length + "頭選択中"),
     /*#__PURE__*/React.createElement("button", {className:"btn btn-sm",style:{background:"#f59e0b",color:"#fff",border:"none",padding:"6px 14px",borderRadius:6,fontSize:12,cursor:"pointer"},onClick:()=>{
-      const statusChoice = prompt("一括ステータス変更\n\n1: 継続中\n2: 種付中\n3: 受胎\n4: 妊娠中\n5: 空胎\n6: 配合しない\n7: 診療終了\n8: 新規\n\n番号を入力:");
-      const map = {"1":"継続中","2":"種付中","3":"受胎","4":"妊娠中","5":"空胎","6":"配合しない","7":"診療終了","8":"新規"};
+      const statusChoice = prompt("一括ステータス変更\n\n1: 継続中\n2: 種付中\n3: 受胎\n4: 不受胎\n\n番号を入力:");
+      const map = {"1":"継続中","2":"種付中","3":"受胎","4":"不受胎"};
       if (map[statusChoice]) { onBulkStatusChange(selectedIds, map[statusChoice]); setSelectedIds([]); }
     }}, "ステータス一括変更"),
     /*#__PURE__*/React.createElement("button", {className:"btn btn-sm",style:{background:"#ef4444",color:"#fff",border:"none",padding:"6px 14px",borderRadius:6,fontSize:12,cursor:"pointer"},onClick:()=>{
@@ -7497,7 +7514,7 @@ function BreedingListPage({
     lastFindingDate
   }) => {
     // ステータス別の行カラー
-    const bst = c.breedingStatus || "";
+    const bst = normBStatus(c.breedingStatus);
     const rowColors = {
       "受胎":     {bg:"#f0fdf4", border:"#22c55e", accent:"#166534"},
       "種付中":   {bg:"#fdf2f8", border:"#ec4899", accent:"#9d174d"},
@@ -7562,7 +7579,7 @@ function BreedingListPage({
     /*#__PURE__*/React.createElement("span", {className:"badge " + ({"受胎":"badge-purple","不受胎":"badge-red","未判定":"badge-pink","配合しない":"badge-gray"}[prevInfo.result] || "badge-gray"), style:{fontSize:10}}, String(prevInfo.season).slice(2) + " " + prevInfo.result),
     prevInfo.insDate && /*#__PURE__*/React.createElement("div", {style:{color:"#6b7280",fontSize:10}}, "種付 " + prevInfo.insDate.slice(5).replace("-","/") + (prevInfo.stallion ? " ♂" + prevInfo.stallion : ""))
   ) : /*#__PURE__*/React.createElement("span", {className:"badge badge-green", style:{fontSize:10}}, "新規")), /*#__PURE__*/React.createElement("td", null, (() => {
-    const st = c.breedingStatus || "—";
+    const st = normBStatus(c.breedingStatus);
     const stStyles = {
       "受胎":     {bg:"linear-gradient(135deg,#22c55e,#16a34a)",c:"#fff",shadow:"0 2px 8px rgba(34,197,94,0.4)",icon:"✨ "},
       "種付中":   {bg:"linear-gradient(135deg,#ec4899,#db2777)",c:"#fff",shadow:"0 2px 6px rgba(236,72,153,0.3)",icon:""},
@@ -8070,7 +8087,7 @@ function BreedingInputPage({
       padding: 20,
       marginBottom: 16
     }
-  }, kase && /*#__PURE__*/React.createElement("div", {style:{display:"flex",alignItems:"center",gap:14,marginBottom:14,flexWrap:"wrap"}}, /*#__PURE__*/React.createElement("span", {style:{fontSize:22,fontWeight:800,color:"#111827"}}, horse?.name || "—"), /*#__PURE__*/React.createElement("span", {style:{fontSize:14,color:"#2563eb",fontWeight:600}}, farm?.name || ""), !unlockHorse && /*#__PURE__*/React.createElement("button", {className:"btn btn-secondary btn-sm", title:"入力間違いなどで馬を選び直す", onClick:()=>{ if (confirm("このカルテの馬を変更しますか？\n（入力間違いの修正用。選び直すと自動保存されます）")) setUnlockHorse(true); }}, "馬を変更"), unlockHorse && /*#__PURE__*/React.createElement("div", {style:{minWidth:260}}, /*#__PURE__*/React.createElement(HorseSearchSelect, {horses:horses.filter(h=>!h.sex||h.sex==="牝"),farms:farms,cases:cases,value:selectedHorse,onChange:v=>{ if (v) setSelectedHorse(v); },onAddHorse:onAddHorse,onAddFarm:onAddFarm,defaultSex:"牝"})), (() => { const stCol = {"継続中":"blue","種付中":"pink","受胎":"purple","不受胎":"red"}; return /*#__PURE__*/React.createElement("span", {className:"badge badge-"+(stCol[bStatus]||"gray"),style:{fontSize:12,padding:"4px 10px"}}, bStatus||"—"); })(), bSituation && (() => { const siCol = {"子付き":"orange","空胎":"blue","上がり":"green"}; return /*#__PURE__*/React.createElement("span", {className:"badge badge-"+(siCol[bSituation]||"gray"),style:{fontSize:12,padding:"4px 10px"}}, bSituation); })(), prevInfo && /*#__PURE__*/React.createElement("span", {title:"前シーズンの結果。所見は右の「前年の経過」と下の過去記録で参照できます", style:{fontSize:12,padding:"4px 10px",borderRadius:8,background:prevInfo.result==="受胎"?"#ede9fe":prevInfo.result==="不受胎"?"#fee2e2":"#f3f4f6",color:prevInfo.result==="受胎"?"#5b21b6":prevInfo.result==="不受胎"?"#991b1b":"#374151",fontWeight:600}}, "前年(" + prevInfo.season + ") " + prevInfo.result + (prevInfo.insDate ? " 種付" + prevInfo.insDate.slice(5).replace("-","/") : "") + (prevInfo.stallion ? " ♂" + prevInfo.stallion : "") + (foalDue && !foalDate ? "　分娩予定 " + foalDue.slice(5).replace("-","/") : "")), stallion && /*#__PURE__*/React.createElement("span", {style:{fontSize:13,color:"#6b7280"}}, "♂ ", stallion), scheduledExam && /*#__PURE__*/React.createElement("span", {className:"badge badge-purple",style:{fontSize:12,padding:"6px 12px",fontWeight:600}}, "次回予定: ", scheduledExam), !scheduledExam && kase && /*#__PURE__*/React.createElement("span", {className:"badge badge-gray",style:{fontSize:12,padding:"6px 12px"}}, "次回予定: 未設定"), bStatus==="受胎" && insDate && /*#__PURE__*/React.createElement("span", {style:{fontSize:14,fontWeight:700,color:"#5b21b6",background:"#ede9fe",padding:"4px 12px",borderRadius:8,border:"1px solid #7c3aed"}}, "胎齢 ", fetalAge), (bStatus==="種付中" || bStatus==="不受胎") && insDate && daysFromIns >= 0 && /*#__PURE__*/React.createElement("span", {style:{fontSize:14,fontWeight:700,color:daysFromIns>=16?"#fff":"#92400e",background:daysFromIns>=16?"#dc2626":"#fef3c7",padding:"4px 12px",borderRadius:8,border:"1px solid "+(daysFromIns>=16?"#dc2626":"#f59e0b")}}, "種付"+daysFromIns+"日目" + (bStatus==="不受胎" ? "（不受胎）" : daysFromIns>=16 ? " 鑑定時期！" : " → 鑑定まで"+(16-daysFromIns)+"日"))), /*#__PURE__*/React.createElement("div", {style:{display:"grid",gridTemplateColumns: kase ? "1fr 1fr 1fr 1fr 1fr" : "2fr 1fr 1fr 1fr",gap:14,alignItems:"start"}}, kase ? /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "状態"), /*#__PURE__*/React.createElement("div", {style:{display:"flex",flexWrap:"wrap",gap:3}}, ["継続中","種付中","受胎","不受胎"].map(s => { const sc = {"継続中":{bg:"#dbeafe",bc:"#2563eb",c:"#1e40af"},"種付中":{bg:"#fce7f3",bc:"#ec4899",c:"#9d174d"},"受胎":{bg:"#ede9fe",bc:"#7c3aed",c:"#5b21b6"},"不受胎":{bg:"#fee2e2",bc:"#ef4444",c:"#991b1b"}}; const active = bStatus===s; return /*#__PURE__*/React.createElement("button", {key:s,onClick:()=>setBStatus(s),style:{padding:"4px 8px",borderRadius:6,fontSize:10,fontWeight:600,border:"1px solid",cursor:"pointer",borderColor:active?sc[s].bc:"#d1d5db",background:active?sc[s].bg:"#fff",color:active?sc[s].c:"#6b7280"}}, s); })) ) : /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "馬名（検索・新規登録可）"), /*#__PURE__*/React.createElement("div", {style:{display:"flex",gap:6}}, /*#__PURE__*/React.createElement(HorseSearchSelect, {horses:horses.filter(h=>!h.sex||h.sex==="牝"),farms:farms,cases:cases,value:selectedHorse,onChange:v=>{setSelectedHorse(v);if(v){const h=horses.find(x=>x.id===Number(v));if(h)setFilterFarm(String(h.farmId));}},onAddHorse:onAddHorse,onAddFarm:onAddFarm,defaultSex:"牝"})), horse && /*#__PURE__*/React.createElement("div", {style:{fontSize:12,color:"#2563eb",marginTop:4,fontWeight:600}}, horse?.name, " — ", farm?.name), !selectedHorse && /*#__PURE__*/React.createElement("div", {style:{fontSize:12,color:"#dc2626",marginTop:4,fontWeight:700}}, "⚠ 馬名を選ぶまでこのカルテは保存されません") ), kase && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "状況"), /*#__PURE__*/React.createElement("div", {style:{display:"flex",flexWrap:"wrap",gap:3}}, ["子付き","空胎","上がり",""].map(s => { const siCol = {"子付き":{bg:"#fed7aa",bc:"#f97316",c:"#9a3412"},"空胎":{bg:"#dbeafe",bc:"#93c5fd",c:"#1e40af"},"上がり":{bg:"#d1fae5",bc:"#6ee7b7",c:"#065f46"},"":{bg:"#f3f4f6",bc:"#d1d5db",c:"#6b7280"}}; const active = bSituation===s; const label = s || "未設定"; const col = siCol[s] || siCol[""]; return /*#__PURE__*/React.createElement("button", {key:label,onClick:()=>setBSituation(s),style:{padding:"4px 8px",borderRadius:6,fontSize:10,fontWeight:600,border:"1px solid",cursor:"pointer",borderColor:active?col.bc:"#d1d5db",background:active?col.bg:"#fff",color:active?col.c:"#6b7280"}}, label); }) )), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "種付日"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",type:"date",value:insDate,onChange:e=>setInsDate(e.target.value)}), insDate && /*#__PURE__*/React.createElement("div", {style:{fontSize:10,marginTop:2}}, /*#__PURE__*/React.createElement("span", {style:{color:"#7c3aed"}}, "胎齢: ", fetalAge), daysFromIns >= 0 && daysFromIns < 15 && /*#__PURE__*/React.createElement("span", {style:{color:"#f59e0b",marginLeft:6}}, "鑑定まで", 16-daysFromIns, "日"), daysFromIns >= 16 && /*#__PURE__*/React.createElement("span", {style:{color:"#dc2626",fontWeight:700,marginLeft:6}}, "鑑定時期！") )), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "出産日"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",type:"date",value:foalDate,onChange:e=>setFoalDate(e.target.value)}), foalDate && /*#__PURE__*/React.createElement("div", {style:{fontSize:10,color:"#2563eb",marginTop:2}}, "経過: ", daysPost)), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "鑑定日"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",type:"date",value:examDate,onChange:e=>setExamDate(e.target.value)}), scheduledExam && /*#__PURE__*/React.createElement("div", {style:{fontSize:10,color:"#f59e0b",marginTop:2}}, "予定: ", scheduledExam) )), /*#__PURE__*/React.createElement("div", {style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginTop:12}}, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "種牡馬名"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",value:stallion,onChange:e=>setStallion(e.target.value),placeholder:"種牡馬名"}) ), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "繁殖メモ"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",value:note,onChange:e=>setNote(e.target.value),placeholder:"履歴等"}) ))), /*#__PURE__*/React.createElement("div", {className:"breed-two-col"}, /*#__PURE__*/React.createElement("div", {
+  }, kase && /*#__PURE__*/React.createElement("div", {style:{display:"flex",alignItems:"center",gap:14,marginBottom:14,flexWrap:"wrap"}}, /*#__PURE__*/React.createElement("span", {style:{fontSize:22,fontWeight:800,color:"#111827"}}, horse?.name || "—"), /*#__PURE__*/React.createElement("span", {style:{fontSize:14,color:"#2563eb",fontWeight:600}}, farm?.name || ""), !unlockHorse && /*#__PURE__*/React.createElement("button", {className:"btn btn-secondary btn-sm", title:"入力間違いなどで馬を選び直す", onClick:()=>{ if (confirm("このカルテの馬を変更しますか？\n（入力間違いの修正用。選び直すと自動保存されます）")) setUnlockHorse(true); }}, "馬を変更"), unlockHorse && /*#__PURE__*/React.createElement("div", {style:{minWidth:260}}, /*#__PURE__*/React.createElement(HorseSearchSelect, {horses:horses.filter(h=>!h.sex||h.sex==="牝"),farms:farms,cases:cases,value:selectedHorse,onChange:v=>{ if (v) setSelectedHorse(v); },onAddHorse:onAddHorse,onAddFarm:onAddFarm,defaultSex:"牝"})), (() => { const stCol = {"継続中":"blue","種付中":"pink","受胎":"purple","不受胎":"red"}; return /*#__PURE__*/React.createElement("span", {className:"badge badge-"+(stCol[bStatus]||"gray"),style:{fontSize:12,padding:"4px 10px"}}, bStatus||"—"); })(), bSituation && (() => { const siCol = {"子付き":"orange","空胎":"blue","上がり":"green"}; return /*#__PURE__*/React.createElement("span", {className:"badge badge-"+(siCol[bSituation]||"gray"),style:{fontSize:12,padding:"4px 10px"}}, bSituation); })(), prevInfo && /*#__PURE__*/React.createElement("span", {title:"前シーズンの結果。所見は右の「前年の経過」と下の過去記録で参照できます", style:{fontSize:12,padding:"4px 10px",borderRadius:8,background:prevInfo.result==="受胎"?"#ede9fe":prevInfo.result==="不受胎"?"#fee2e2":"#f3f4f6",color:prevInfo.result==="受胎"?"#5b21b6":prevInfo.result==="不受胎"?"#991b1b":"#374151",fontWeight:600}}, "前年(" + prevInfo.season + ") " + prevInfo.result + (prevInfo.insDate ? " 種付" + prevInfo.insDate.slice(5).replace("-","/") : "") + (prevInfo.stallion ? " ♂" + prevInfo.stallion : "") + (foalDue && !foalDate ? "　分娩予定 " + foalDue.slice(5).replace("-","/") : "")), stallion && /*#__PURE__*/React.createElement("span", {style:{fontSize:13,color:"#6b7280"}}, "♂ ", stallion), scheduledExam && /*#__PURE__*/React.createElement("span", {className:"badge badge-purple",style:{fontSize:12,padding:"6px 12px",fontWeight:600}}, "次回予定: ", scheduledExam), !scheduledExam && kase && /*#__PURE__*/React.createElement("span", {className:"badge badge-gray",style:{fontSize:12,padding:"6px 12px"}}, "次回予定: 未設定"), bStatus==="受胎" && insDate && /*#__PURE__*/React.createElement("span", {style:{fontSize:14,fontWeight:700,color:"#5b21b6",background:"#ede9fe",padding:"4px 12px",borderRadius:8,border:"1px solid #7c3aed"}}, "胎齢 ", fetalAge), (bStatus==="種付中" || bStatus==="不受胎") && insDate && daysFromIns >= 0 && /*#__PURE__*/React.createElement("span", {style:{fontSize:14,fontWeight:700,color:daysFromIns>=16?"#fff":"#92400e",background:daysFromIns>=16?"#dc2626":"#fef3c7",padding:"4px 12px",borderRadius:8,border:"1px solid "+(daysFromIns>=16?"#dc2626":"#f59e0b")}}, "種付"+daysFromIns+"日目" + (bStatus==="不受胎" ? "（不受胎）" : daysFromIns>=16 ? " 鑑定時期！" : " → 鑑定まで"+(16-daysFromIns)+"日"))), /*#__PURE__*/React.createElement("div", {style:{display:"grid",gridTemplateColumns: kase ? "1fr 1fr 1fr 1fr 1fr" : "2fr 1fr 1fr 1fr",gap:14,alignItems:"start"}}, kase ? /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "状態"), /*#__PURE__*/React.createElement("div", {style:{display:"flex",flexWrap:"wrap",gap:3}}, ["継続中","種付中","受胎","不受胎"].map(s => { const sc = {"継続中":{bg:"#f1f5f9",bc:"#64748b",c:"#334155"},"種付中":{bg:"#fce7f3",bc:"#ec4899",c:"#9d174d"},"受胎":{bg:"#dcfce7",bc:"#16a34a",c:"#166534"},"不受胎":{bg:"#fee2e2",bc:"#ef4444",c:"#991b1b"}}; const active = normBStatus(bStatus)===s; return /*#__PURE__*/React.createElement("button", {key:s,onClick:()=>setBStatus(s),style:{padding:"4px 8px",borderRadius:6,fontSize:10,fontWeight:600,border:"1px solid",cursor:"pointer",borderColor:active?sc[s].bc:"#d1d5db",background:active?sc[s].bg:"#fff",color:active?sc[s].c:"#6b7280"}}, s); })) ) : /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "馬名（検索・新規登録可）"), /*#__PURE__*/React.createElement("div", {style:{display:"flex",gap:6}}, /*#__PURE__*/React.createElement(HorseSearchSelect, {horses:horses.filter(h=>!h.sex||h.sex==="牝"),farms:farms,cases:cases,value:selectedHorse,onChange:v=>{setSelectedHorse(v);if(v){const h=horses.find(x=>x.id===Number(v));if(h)setFilterFarm(String(h.farmId));}},onAddHorse:onAddHorse,onAddFarm:onAddFarm,defaultSex:"牝"})), horse && /*#__PURE__*/React.createElement("div", {style:{fontSize:12,color:"#2563eb",marginTop:4,fontWeight:600}}, horse?.name, " — ", farm?.name), !selectedHorse && /*#__PURE__*/React.createElement("div", {style:{fontSize:12,color:"#dc2626",marginTop:4,fontWeight:700}}, "⚠ 馬名を選ぶまでこのカルテは保存されません") ), kase && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "状況"), /*#__PURE__*/React.createElement("div", {style:{display:"flex",flexWrap:"wrap",gap:3}}, ["子付き","空胎","上がり",""].map(s => { const siCol = {"子付き":{bg:"#fed7aa",bc:"#f97316",c:"#9a3412"},"空胎":{bg:"#dbeafe",bc:"#93c5fd",c:"#1e40af"},"上がり":{bg:"#d1fae5",bc:"#6ee7b7",c:"#065f46"},"":{bg:"#f3f4f6",bc:"#d1d5db",c:"#6b7280"}}; const active = bSituation===s; const label = s || "未設定"; const col = siCol[s] || siCol[""]; return /*#__PURE__*/React.createElement("button", {key:label,onClick:()=>setBSituation(s),style:{padding:"4px 8px",borderRadius:6,fontSize:10,fontWeight:600,border:"1px solid",cursor:"pointer",borderColor:active?col.bc:"#d1d5db",background:active?col.bg:"#fff",color:active?col.c:"#6b7280"}}, label); }) )), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "種付日"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",type:"date",value:insDate,onChange:e=>setInsDate(e.target.value)}), insDate && /*#__PURE__*/React.createElement("div", {style:{fontSize:10,marginTop:2}}, /*#__PURE__*/React.createElement("span", {style:{color:"#7c3aed"}}, "胎齢: ", fetalAge), daysFromIns >= 0 && daysFromIns < 15 && /*#__PURE__*/React.createElement("span", {style:{color:"#f59e0b",marginLeft:6}}, "鑑定まで", 16-daysFromIns, "日"), daysFromIns >= 16 && /*#__PURE__*/React.createElement("span", {style:{color:"#dc2626",fontWeight:700,marginLeft:6}}, "鑑定時期！") )), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "出産日"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",type:"date",value:foalDate,onChange:e=>setFoalDate(e.target.value)}), foalDate && /*#__PURE__*/React.createElement("div", {style:{fontSize:10,color:"#2563eb",marginTop:2}}, "経過: ", daysPost)), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "鑑定日"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",type:"date",value:examDate,onChange:e=>setExamDate(e.target.value)}), scheduledExam && /*#__PURE__*/React.createElement("div", {style:{fontSize:10,color:"#f59e0b",marginTop:2}}, "予定: ", scheduledExam) )), /*#__PURE__*/React.createElement("div", {style:{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginTop:12}}, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "種牡馬名"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",value:stallion,onChange:e=>setStallion(e.target.value),placeholder:"種牡馬名"}) ), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", {className:"lbl"}, "繁殖メモ"), /*#__PURE__*/React.createElement("input", {className:"inp-sm",value:note,onChange:e=>setNote(e.target.value),placeholder:"履歴等"}) ))), /*#__PURE__*/React.createElement("div", {className:"breed-two-col"}, /*#__PURE__*/React.createElement("div", {
     className: "card breed-input",
     style: {
       padding: 16
@@ -15451,8 +15468,8 @@ function App() {
   };
 
   // ── 繁殖カルテ一括ステータス変更 ──
-  const bulkStatusChange = (caseIds, newStatus) => {
-    setCases(prev => prev.map(c => caseIds.includes(c.id) ? {...c, breedingStatus: newStatus} : c));
+  const bulkStatusChange = (caseIds, newStatus, extra) => {
+    setCases(prev => prev.map(c => caseIds.includes(c.id) ? Object.assign({}, c, {breedingStatus: newStatus, seasonEnd: newStatus === "不受胎" && extra && extra.seasonEnd ? true : (newStatus === "不受胎" ? c.seasonEnd : false)}) : c));
     alert(caseIds.length + "頭のステータスを「" + newStatus + "」に変更しました");
   };
 
