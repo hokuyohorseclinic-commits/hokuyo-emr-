@@ -8986,7 +8986,8 @@ function BillingPage({
     return () => un();
   }, []);
   const invKey = fb => fb.farm.id + "_" + ((fb.period && fb.period.end) || "");
-  const invDefault = fb => (fb && fb.farm && fb.farm.billingCycle === "20日〆" && fb.period && fb.period.end) ? fb.period.end : todayJST();
+  // 2027-01-01 院長指示: 遅れて請求しても請求日は締め日が基本（末〆なら月末、20日〆なら20日）。締め日より前に出すときは今日
+  const invDefault = fb => { const t = todayJST(), e = fb && fb.period && fb.period.end; return (e && t > e) ? e : t; };
   const invDateOf = fb => (fb && invDates[invKey(fb)]) || invDefault(fb);
   const setInvDate = (fb, v) => {
     const k = invKey(fb);
@@ -8997,6 +8998,24 @@ function BillingPage({
       else ref.update(new firebase.firestore.FieldPath("items", k), firebase.firestore.FieldValue.delete()).catch(() => {});
     }
   };
+  // 2027-01-01 院長指示: 請求書をPDFで出した牧場にチェック（PDFを開くと自動で付く・手でも付け外しできる）
+  const [invIssued, setInvIssued] = useState({});
+  useEffect(() => {
+    if (!(typeof FIREBASE_ENABLED !== "undefined" && FIREBASE_ENABLED && firebaseDB)) return;
+    const un = firebaseDB.collection(SYNC_COLLECTION).doc("invoiceIssued").onSnapshot(d => setInvIssued(d.exists ? (d.data().items || {}) : {}), () => {});
+    return () => un();
+  }, []);
+  const issuedOf = fb => invIssued[invKey(fb)] || null;
+  const setIssued = (fb, v) => {
+    const k = invKey(fb);
+    setInvIssued(m => { const n = Object.assign({}, m); if (v) n[k] = v; else delete n[k]; return n; });
+    if (typeof FIREBASE_ENABLED !== "undefined" && FIREBASE_ENABLED && firebaseDB) {
+      const ref = firebaseDB.collection(SYNC_COLLECTION).doc("invoiceIssued");
+      if (v) { const o = {}; o[k] = v; ref.set({ items: o }, { merge: true }).catch(() => {}); }
+      else ref.update(new firebase.firestore.FieldPath("items", k), firebase.firestore.FieldValue.delete()).catch(() => {});
+    }
+  };
+  const markIssued = (fb, kind) => { if (fb && fb.farm) setIssued(fb, { at: todayJST(), kind: kind || "請求書", date: invDateOf(fb) }); };
   const invoiceDate = fb => {
     const ds = invDateOf(fb);
     const y = Number(ds.slice(0, 4)), m = Number(ds.slice(5, 7)), d = Number(ds.slice(8, 10));
@@ -9051,6 +9070,7 @@ function BillingPage({
     return items;
   };
   const printInvoice = fb => {
+    markIssued(fb, "請求書");
     const w = window.open("", "_blank", "width=800,height=1100");
     const recP = closedRec(fb.farm.id, Number(billingYear), Number(billingMonth));
     const items = recP && recP.items ? recP.items.map(x => Object.assign({}, x)) : buildInvoiceItems(fb);
@@ -9148,6 +9168,7 @@ function BillingPage({
 
   // 馬別診療明細書PDF
   const printHorseInvoice = (fb, horseId) => {
+    markIssued(fb, "馬別");
     const w = window.open("", "_blank", "width=800,height=1100");
     const h = horses.find(x => x.id === horseId);
     if (!h) return alert("馬が見つかりません");
@@ -9271,6 +9292,7 @@ function BillingPage({
   // ── まとめて馬別PDF印刷 ──
   const printBatchHorseInvoices = (fb, horseIds) => {
     if (!horseIds || horseIds.length === 0) return alert("印刷する馬を選択してください");
+    markIssued(fb, "馬別");
     const w = window.open("", "_blank", "width=800,height=1100");
     const bm = typeof INIT_BREEDING_TREATMENTS !== "undefined" ? INIT_BREEDING_TREATMENTS : [];
     let allPages = "";
@@ -9518,7 +9540,7 @@ function BillingPage({
         display: "flex",
         gap: 6
       }
-    }, React.createElement("label", { title: "請求書・馬別請求書の右上に入る日付（20日〆の牧場は締め日が最初に入ります）", style: { display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, color: "#374151", whiteSpace: "nowrap" } }, "請求日",
+    }, React.createElement("label", { title: "請求書・馬別請求書の右上に入る日付（締め日が最初に入ります。締め日前に出すときは今日）", style: { display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, color: "#374151", whiteSpace: "nowrap" } }, "請求日",
       React.createElement("input", { type: "date", className: "inp inp-sm", value: invDateOf(fb), onChange: e => setInvDate(fb, e.target.value), style: { width: 140, padding: "3px 6px" } }),
       invDates[invKey(fb)] ? React.createElement("button", { className: "btn btn-sm btn-secondary", title: "初期値（" + invDefault(fb) + "）に戻す", style: { fontSize: 10, padding: "2px 6px" }, onClick: () => setInvDate(fb, "") }, "戻す") : null), /*#__PURE__*/React.createElement("button", {
       className: "btn btn-primary btn-sm",
@@ -10121,6 +10143,18 @@ function BillingPage({
       )
     )
   ),
+  billingTab === "invoice" && (() => {
+    const rows = filteredBilling.filter(fb => fb.caseCount > 0 || fb.adjustment !== 0 || fb.prevCarryover !== 0);
+    const nIss = rows.filter(fb => issuedOf(fb)).length;
+    return React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", margin: "0 0 8px", padding: "8px 12px", background: "#f8fafc", border: "1px solid #e5e7eb", borderRadius: 8, fontSize: 12 } },
+      React.createElement("span", { style: { fontWeight: 700, color: nIss === rows.length && rows.length ? "#1d4ed8" : "#374151" } }, "📨 請求書を出した牧場 " + nIss + " / " + rows.length),
+      React.createElement("span", { style: { color: "#6b7280" } }, "請求日は締め日（末〆は月末・20日〆は20日）が初期値。締め日前に出すときは今日。行ごとに変えられます"),
+      React.createElement("span", { style: { marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 6 } },
+        "表示中の牧場の請求日を",
+        React.createElement("input", { type: "date", id: "__bulkInvDate", className: "inp inp-sm", defaultValue: todayJST(), style: { width: 140, padding: "3px 6px" } }),
+        React.createElement("button", { className: "btn btn-sm btn-secondary", onClick: () => { const v = (document.getElementById("__bulkInvDate") || {}).value; if (!v) return; if (!confirm(rows.length + " 牧場の請求日を " + v.replace(/-/g, "/") + " にします。よろしいですか？")) return; rows.forEach(fb => setInvDate(fb, v)); } }, "にする"),
+        React.createElement("button", { className: "btn btn-sm btn-secondary", title: "行ごとに変えた請求日を消して、締め日（初期値）に戻します", onClick: () => { const ch = rows.filter(fb => invDates[invKey(fb)]); if (!ch.length) return alert("変えた請求日はありません"); if (!confirm(ch.length + " 牧場の請求日を締め日（初期値）に戻します。よろしいですか？")) return; ch.forEach(fb => setInvDate(fb, "")); } }, "締め日に戻す")));
+  })(),
   billingTab === "invoice" && /*#__PURE__*/React.createElement("div", {
     className: "card",
     style: {
@@ -10131,7 +10165,7 @@ function BillingPage({
     style: {
       background: "#f9fafb"
     }
-  }, /*#__PURE__*/React.createElement("th", null, "\u7267\u5834"), /*#__PURE__*/React.createElement("th", null, "\u7DE0\u65E5"), /*#__PURE__*/React.createElement("th", {
+  }, /*#__PURE__*/React.createElement("th", null, "\u7267\u5834"), /*#__PURE__*/React.createElement("th", null, "\u7DE0\u65E5"), React.createElement("th", { style: { textAlign: "center", whiteSpace: "nowrap" }, title: "請求書をPDFで出した牧場（PDFを開くと自動でチェック）" }, "発行"), /*#__PURE__*/React.createElement("th", {
     style: {
       textAlign: "right"
     }
@@ -10155,7 +10189,8 @@ function BillingPage({
     key: fb.farm.id,
     style: {
       cursor: "pointer",
-      background: closed ? "#f0fdf4" : amountChanged ? "#fef2f2" : ""
+      background: amountChanged ? "#fef2f2" : issuedOf(fb) ? "#e0f2fe" : closed ? "#f0fdf4" : "",
+      boxShadow: issuedOf(fb) ? "inset 4px 0 0 #0284c7" : "none"
     },
     onClick: () => setSelectedFarm(fb.farm.id)
   }, /*#__PURE__*/React.createElement("td", {
@@ -10165,7 +10200,10 @@ function BillingPage({
     }
   }, fb.farm.name), /*#__PURE__*/React.createElement("td", null, /*#__PURE__*/React.createElement("span", {
     className: `badge badge-${(fb.farm.billingCycle || "末〆") === "20日〆" ? "orange" : "blue"}`
-  }, fb.farm.billingCycle || "末〆")), /*#__PURE__*/React.createElement("td", {
+  }, fb.farm.billingCycle || "末〆")), (() => { const iss = issuedOf(fb); return React.createElement("td", { style: { textAlign: "center", whiteSpace: "nowrap" }, onClick: e => e.stopPropagation() },
+    React.createElement("label", { style: { display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer" }, title: iss ? (iss.at.replace(/-/g, "/") + " に" + (iss.kind || "請求書") + "を出しました（外すとチェックが消えます）") : "請求書を出したらチェック" },
+      React.createElement("input", { type: "checkbox", checked: !!iss, onChange: e => setIssued(fb, e.target.checked ? { at: todayJST(), kind: "手で", date: invDateOf(fb) } : null), style: { width: 18, height: 18, cursor: "pointer" } }),
+      iss ? React.createElement("span", { style: { fontSize: 10, color: "#0369a1", fontWeight: 700 } }, iss.at.slice(5).replace("-", "/")) : null)); })(), /*#__PURE__*/React.createElement("td", {
     style: {
       textAlign: "right"
     }
@@ -10212,14 +10250,18 @@ function BillingPage({
       e.stopPropagation();
       printInvoice(fb);
     }
-  }, "\uD83D\uDDA8 PDF")));
+  }, "\uD83D\uDDA8 PDF"),
+    // 2027-01-01 院長指示: 請求日（請求書の右上の日付）を行ごとに変えられる。初期値は締め日
+    React.createElement("div", { onClick: e => e.stopPropagation(), style: { marginTop: 3, display: "flex", alignItems: "center", gap: 3 }, title: "請求書の右上に入る日付（初期値は締め日）" },
+      React.createElement("input", { type: "date", value: invDateOf(fb), onChange: e => setInvDate(fb, e.target.value), style: { width: 118, fontSize: 11, padding: "1px 3px", border: "1px solid " + (invDates[invKey(fb)] ? "#f59e0b" : "#d1d5db"), borderRadius: 4, background: invDates[invKey(fb)] ? "#fffbeb" : "#fff" } }),
+      invDates[invKey(fb)] ? React.createElement("button", { onClick: () => setInvDate(fb, ""), title: "締め日（" + invDefault(fb) + "）に戻す", style: { fontSize: 10, padding: "0 4px", border: "1px solid #d1d5db", borderRadius: 4, background: "#fff", cursor: "pointer" } }, "↺") : null)));
   })), filteredBilling.length > 0 && /*#__PURE__*/React.createElement("tfoot", null, /*#__PURE__*/React.createElement("tr", {
     style: {
       background: "#f0fdf4",
       fontWeight: 700
     }
   }, /*#__PURE__*/React.createElement("td", {
-    colSpan: 2
+    colSpan: 3
   }, "\u5408\u8A08"), /*#__PURE__*/React.createElement("td", {
     style: {
       textAlign: "right"
