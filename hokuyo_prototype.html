@@ -13261,7 +13261,8 @@ function PharmaInputPage({
   onAddHorse,
   onAddFarm,
   lastAddedHorseId,
-  currentVet
+  currentVet,
+  onDelete
 }) {
   // 牧場・馬の利用頻度計算
   var farmUsage = {}, horseUsage = {};
@@ -13374,7 +13375,10 @@ function PharmaInputPage({
       fontSize: 20,
       fontWeight: 700
     }
-  }, "\u85AC\u4E8B\u8A3A\u7642\u30AB\u30EB\u30C6"), saveStatus && /*#__PURE__*/React.createElement("span", {
+  }, "\u85AC\u4E8B\u8A3A\u7642\u30AB\u30EB\u30C6"),
+  // 2027-01-01 院長指示: 薬事カルテも削除できるように（確認画面で中身を見せる・ゴミ箱に30日残る・10秒以内なら元に戻せる）
+  kase && onDelete && React.createElement("button", { className: "btn btn-danger btn-sm", title: "この薬事カルテを丸ごと削除（ゴミ箱に30日残ります）", onClick: () => { if (onDelete(kase.id)) onBack(); } }, "🗑 このカルテを削除"),
+  saveStatus && /*#__PURE__*/React.createElement("span", {
     style: {
       fontSize: 12,
       color: "#16a34a",
@@ -16229,6 +16233,7 @@ function App() {
             setPage("pharma");
           },
           onSave: saveCase,
+          onDelete: deleteCase,
           horses: horses,
           farms: farms,
           cases: cases,
