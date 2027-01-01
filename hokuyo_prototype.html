@@ -16932,6 +16932,7 @@ function App() {
   }
   const [pFilterFarm, setPFilterFarm] = useState("");
   const [pFilterMonth, setPFilterMonth] = useState(() => todayJST().slice(0, 7));   // 今月から開く
+  const [pFilterYear, setPFilterYear] = useState(() => todayJST().slice(0, 4));     // 2027-01-01 院長指示: 薬事も年度別に（今年から開く）
   const [pSortKey, setPSortKey] = useState("date");
   const [pSortDir, setPSortDir] = useState("desc");
   const pToggleSort = k => { if (pSortKey === k) setPSortDir(d => d === "asc" ? "desc" : "asc"); else { setPSortKey(k); setPSortDir("asc"); }};
@@ -16945,9 +16946,12 @@ function App() {
       const mm = c.openDate ? c.openDate.slice(0,7) : "";
       return {c, h, f, t, mm};
     });
-    const pMonths = [...new Set(enrichedP.map(e => e.mm).filter(Boolean))].sort().reverse();
-    const pFarms = [...new Set(enrichedP.map(e => e.f?.name).filter(Boolean))];
-    const filteredP = enrichedP.filter(e => {
+    // 2027-01-01 院長指示: 一般カルテと同じように年度で分ける
+    const pYears = [...new Set(enrichedP.map(e => e.mm.slice(0, 4)).filter(Boolean).concat([todayJST().slice(0, 4)]))].sort().reverse();
+    const yearP = pFilterYear ? enrichedP.filter(e => e.mm.slice(0, 4) === pFilterYear) : enrichedP;
+    const pMonths = [...new Set(yearP.map(e => e.mm).filter(Boolean))].sort().reverse();
+    const pFarms = [...new Set(yearP.map(e => e.f?.name).filter(Boolean))];
+    const filteredP = yearP.filter(e => {
       if (pFilterFarm && e.f?.name !== pFilterFarm) return false;
       if (pFilterMonth && e.mm !== pFilterMonth) return false;
       if (pFilterVet && (e.c.vet || "佐藤") !== pFilterVet) return false;
@@ -16964,17 +16968,21 @@ function App() {
       return pSortDir === "desc" ? -v : v;
     });
     const filteredTotal = filteredP.reduce((s, e) => s + e.t, 0);
-    const pharmaTotal = enrichedP.reduce((s, e) => s + e.t, 0);
+    const pharmaTotal = yearP.reduce((s, e) => s + e.t, 0);
     return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
       style: {display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}
     }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h1", {
       style: {fontSize:22,fontWeight:700}
     }, "\u85AC\u4E8B\u8A3A\u7642"), /*#__PURE__*/React.createElement("p", {
       style: {fontSize:12,color:"#6b7280",marginTop:4}
-    }, pc.length, "\u4EF6 \uFF5C \u5408\u8A08 \xA5", pharmaTotal.toLocaleString(), filteredP.length !== pc.length ? ` \uFF5C \u8868\u793A: ${filteredP.length}\u4EF6 \xA5${filteredTotal.toLocaleString()}` : "")), /*#__PURE__*/React.createElement("button", {
+    }, (pFilterYear ? pFilterYear + "年 " : "全期間 "), yearP.length, "\u4EF6 \uFF5C \u5408\u8A08 \xA5", pharmaTotal.toLocaleString(), filteredP.length !== yearP.length ? ` \uFF5C \u8868\u793A: ${filteredP.length}\u4EF6 \xA5${filteredTotal.toLocaleString()}` : "")), /*#__PURE__*/React.createElement("button", {
       className: "btn btn-primary",
       onClick: () => setPage("pharma_input")
     }, "\uFF0B \u65B0\u898F\u85AC\u4E8B\u30AB\u30EB\u30C6")),
+    React.createElement("div", { style: { display: "flex", gap: 6, marginBottom: 10, alignItems: "center", flexWrap: "wrap" } },
+      React.createElement("span", { style: { fontSize: 12, fontWeight: 700, color: "#374151", marginRight: 4 } }, "年度:"),
+      pYears.map(y => React.createElement("button", { key: y, onClick: () => { setPFilterYear(y); setPFilterMonth(""); }, className: `tab-btn ${pFilterYear === y ? "active" : ""}`, style: { fontSize: 13, padding: "6px 16px", fontWeight: 700 } }, y, "年")),
+      React.createElement("button", { onClick: () => { setPFilterYear(""); setPFilterMonth(""); }, className: `tab-btn ${pFilterYear === "" ? "active" : ""}`, style: { fontSize: 12, padding: "5px 12px" } }, "全期間")),
     /*#__PURE__*/React.createElement("div", {style:{display:"flex",gap:10,marginBottom:10,alignItems:"center",flexWrap:"wrap"}},
       /*#__PURE__*/React.createElement("div", {style:{display:"flex",alignItems:"center",gap:4}},
         /*#__PURE__*/React.createElement("span", {style:{fontSize:12,color:"#6b7280",fontWeight:600}}, "\u7267\u5834:"),
