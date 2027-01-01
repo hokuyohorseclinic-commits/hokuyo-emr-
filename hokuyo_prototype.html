@@ -7118,6 +7118,7 @@ function BreedingListPage({
     className: "btn btn-primary",
     onClick: () => onNav("breeding_input")
   }, "\uFF0B \u65B0\u898F\u7E41\u6B96\u30AB\u30EB\u30C6"),
+  React.createElement("button", {className:"btn",style:{background:"#0f766e",color:"#fff",border:"none",fontWeight:700},onClick:()=>onNav("breeding_voice")}, "🎤 牧場ごと音声入力"),
   /*#__PURE__*/React.createElement("button", {className:"btn",style:{background:"#7c3aed",color:"#fff",border:"none"},onClick:()=>setShowCarryoverDialog(true)}, "\u5E74\u5EA6\u7E70\u8D8A"))), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
@@ -14534,6 +14535,219 @@ function VoiceMemoButton({ onText }) {
   };
   return React.createElement("button", { type: "button", onClick: toggle, style: { fontSize: 13, fontWeight: 700, padding: "6px 14px", minHeight: 38, borderRadius: 20, cursor: "pointer", border: "1.5px solid " + (on ? "#dc2626" : "#0f766e"), background: on ? "#dc2626" : "#fff", color: on ? "#fff" : "#0f766e", animation: on ? "vmPulse 1.2s infinite" : "none" } }, on ? "⏹ 止める（聞き取り中…）" : "🎤 音声で入力");
 }
+// ═══════════════ 2027-01-01 院長指示: 繁殖の「牧場ごと音声入力」 ═══════════════
+//   牧場を選んで1頭ずつ続けて話す（馬と馬の間に「次」）→ 馬ごとに分けた確認表 → 確認してから一括保存
+//   馬名はその牧場の馬の中から近い名前を選ぶ（音声の読み違い対策）。各行の読み取り内容・処置は表で直せる
+function bvKata(s) { return String(s || "").normalize("NFKC").replace(/[\u3041-\u3096]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 0x60); }); }
+function bvNorm(s) { return bvKata(s).replace(/[\s、。,，.・ー\-−'’"「」（）()]/g, "").toUpperCase(); }
+function bvSim(a, b) {
+  if (!a || !b) return 0;
+  var m = a.length, n = b.length, dp = new Array(n + 1).fill(0);
+  for (var i = 1; i <= m; i++) { var prev = 0; for (var j = 1; j <= n; j++) { var tmp = dp[j]; dp[j] = a[i - 1] === b[j - 1] ? prev + 1 : Math.max(dp[j], dp[j - 1]); prev = tmp; } }
+  return 2 * dp[n] / (m + n);
+}
+function bvMatchHorse(seg, cands) {
+  var S = bvNorm(seg), best = null;
+  cands.forEach(function (h) {
+    var N = bvNorm(h.name); if (!N) return;
+    var sc = 0;
+    if (S.indexOf(N) === 0) sc = 2 + N.length / 100;
+    else if (S.slice(0, N.length + 4).indexOf(N) >= 0) sc = 1.5;
+    else { for (var L = Math.max(1, N.length - 1); L <= N.length + 2; L++) sc = Math.max(sc, bvSim(S.slice(0, L), N)); }
+    if (h._bv) sc += 0.03;   // 今シーズンの繁殖カルテがある馬を少し優先
+    if (!best || sc > best.sc) best = { h: h, sc: sc };
+  });
+  return best && best.sc >= 0.55 ? best : null;
+}
+function bvSplit(text, farmName) {
+  var t = String(text || "").replace(/\r/g, "");
+  var fn = farmName ? bvNorm(farmName) : "";
+  var parts = t.split(/\n+|(?:次|つぎ|ツギ)(?!回|週|第|の?鑑定|の?種付|の?検査|の?発情)(?:の馬)?[\s、。,，:：]*/);
+  return parts.map(function (p) { return p.replace(/^[\s、。,，]+|[\s、。,，]+$/g, ""); }).filter(Boolean).map(function (p, i) {
+    if (i === 0 && fn) { var k = bvKata(p); var ix = bvNorm(k.slice(0, fn.length + 6)).indexOf(fn); if (ix === 0) { var cut = 0, acc = ""; while (cut < k.length && bvNorm(acc).length < fn.length) { acc += k[cut]; cut++; } p = p.slice(cut).replace(/^[\s、。,，]+/, ""); } }
+    return p;
+  }).filter(Boolean);
+}
+function bvStripName(seg, name, exact) {
+  var k = bvKata(seg), N = bvKata(name), ix = k.indexOf(N);
+  if (ix >= 0 && ix < 6) return seg.slice(ix + N.length).replace(/^[ー〜\s、。,，:：はの]+/, "");
+  var m = /^([^\s、。,，]{1,20})[\s、。,，]+/.exec(seg);
+  if (m && m[1].length <= N.length + 3) return seg.slice(m[0].length);
+  return exact ? seg : seg;
+}
+var BV_QUICK = ["初診", "再診", "直検", "妊鑑", "PG", "hCG", "鎮静", "Pex", "洗浄", "注入"];
+function bvRowFromText(seg, cands) {
+  var mt = bvMatchHorse(seg, cands);
+  var memo = mt ? bvStripName(seg, mt.h.name, mt.sc >= 2) : seg;
+  var pm = parseBreedMemo(memo);
+  var procs = pm.procs.slice();
+  if ((pm.concep || pm.notConcep) && procs.indexOf("妊鑑") < 0) procs.push("妊鑑");   // 受胎・不受胎の判定＝妊鑑
+  return { key: newRowId(), raw: seg, horseId: mt ? mt.h.id : 0, guess: mt ? mt.sc < 2 : false, memo: memo, procs: procs, insem: pm.insem, concep: pm.concep, notConcep: pm.notConcep, pm: pm, on: !!mt, stallion: "" };
+}
+function bvApplyVisit(c, row, date, vet) {
+  var pm = parseBreedMemo(row.memo);
+  var nf = { date: date, schedule: "", memo: row.memo, vet: vet, procedures: row.procs.slice(), insem: !!row.insem, concep: !!row.concep && !row.insem, notConcep: !!row.notConcep && !row.concep && !row.insem,
+    ovL: pm.ovL[0] || "", ovL2: pm.ovL[1] || "", ovL3: pm.ovL[2] || "", ovL4: pm.ovL[3] || "", ovR: pm.ovR[0] || "", ovR2: pm.ovR[1] || "", ovR3: pm.ovR[2] || "", ovR4: pm.ovR[3] || "",
+    ovLObs: pm.ovLObs || "", ovRObs: pm.ovRObs || "", estrus: pm.ut.estrus || "", fluid: pm.ut.fluid || "", edema: pm.ut.edema || "", cyst: pm.ut.cyst || "", air: pm.ut.air || "", vehicleKm: "", adjustFee: "", voiceBatch: true };
+  var fs = (c.findings || []).slice();
+  var ix = fs.findIndex(function (f) { return f.date === date && !f.draft; });
+  if (ix >= 0) {
+    var o = Object.assign({}, fs[ix]);
+    Object.keys(nf).forEach(function (k) { if (k === "procedures" || k === "memo" || k === "vet") return; if (!o[k] && nf[k]) o[k] = nf[k]; });
+    o.procedures = (o.procedures || []).concat(nf.procedures.filter(function (p) { return (o.procedures || []).indexOf(p) < 0; }));
+    o.memo = (!o.memo || o.memo === "鑑定予定") ? nf.memo : (o.memo + " " + nf.memo);
+    if (!o.vet) o.vet = vet;
+    if (nf.concep) o.notConcep = false; if (nf.notConcep) o.concep = false;
+    fs[ix] = o;
+  } else fs.push(nf);
+  var st = normBStatus(c.breedingStatus), ins = c.inseminationDate || "", ex = c.examDate || "", sch = c.scheduledExam || "";
+  if (nf.insem) {
+    var latest = ""; fs.forEach(function (f) { if (f.insem && f.date && f.date > latest) latest = f.date; });
+    st = "種付中"; ins = latest; ex = addDaysStr(latest, 15); sch = ex;
+    if (!fs.some(function (f) { return f.date === ex; })) fs.push({ date: ex, schedule: "", memo: "鑑定予定", procedures: [], insem: false, concep: false, notConcep: false, vehicleKm: "", adjustFee: "" });
+  } else if (nf.concep) {
+    st = "受胎"; ex = ""; sch = "";
+    if (ins) { var tdy = todayJST(); var ms = [28, 35, 49, 63]; for (var q = 0; q < ms.length; q++) { var d2 = addDaysStr(ins, ms[q]); if (d2 >= tdy) { ex = d2; sch = d2; break; } } }
+  } else if (nf.notConcep) { st = "不受胎"; ex = ""; sch = ""; }
+  // PG: 不受胎・種付中の周期をリセット（カルテ画面と同じ）
+  if (!nf.insem && nf.procedures.indexOf("PG") >= 0 && (st === "不受胎" || st === "種付中")) { st = "継続中"; ins = ""; ex = ""; sch = ""; }
+  fs.sort(function (a, b) { return (b.date || "").localeCompare(a.date || ""); });
+  var out = Object.assign({}, c, { findings: fs, breedingStatus: st, inseminationDate: ins, examDate: ex, scheduledExam: sch });
+  if (nf.insem && row.stallion) out.stallion = row.stallion;
+  return out;
+}
+function BreedingVoiceBatchPage({ cases, horses, farms, currentVet, onSave, onBack }) {
+  const E = React.createElement;
+  const [date, setDate] = useState(todayJST());
+  const [farmId, setFarmId] = useState(0);
+  const [text, setText] = useState("");
+  const [rows, setRows] = useState([]);
+  const [done, setDone] = useState(null);
+  const season = Number(date.slice(0, 4));
+  const farm = farms.find(f => f.id === Number(farmId));
+  const bm = typeof INIT_BREEDING_TREATMENTS !== "undefined" ? INIT_BREEDING_TREATMENTS : [];
+  const seasonCase = hid => cases.find(c => c.type === "繁殖" && !c.archived && Number(c.horseId) === Number(hid) && breedingSeasonOf(c) === season);
+  // 今シーズンまだ種付していない馬の「受胎確認・不受胎」は、前年に受胎した妊娠の確認 → 前年カルテに記録する（今年のカルテを受胎にしない）
+  const prevTarget = r => {
+    if (!r.horseId || r.insem || !(r.concep || r.notConcep) || r.forceCur) return null;
+    const c = seasonCase(r.horseId);
+    const ys = String(season);
+    const curIns = c && ((c.findings || []).some(f => f.insem && String(f.date || "").slice(0, 4) === ys) || String(c.inseminationDate || "").slice(0, 4) === ys);
+    if (curIns) return null;
+    const pc = prevSeasonCase(cases, Number(r.horseId), season);
+    return pc && breedingEffective(pc).status === "受胎" ? pc : null;
+  };
+  const cands = useMemo(() => {
+    if (!farm) return [];
+    const ids = new Set();
+    horses.forEach(h => { if (h.farmId === farm.id) ids.add(h.id); });
+    cases.forEach(c => { if (c.type === "繁殖" && !c.archived && Number(c.farmId) === farm.id) ids.add(Number(c.horseId)); });
+    const bred = new Set(cases.filter(c => c.type === "繁殖" && !c.archived).map(c => Number(c.horseId)));
+    const cur = new Set(cases.filter(c => c.type === "繁殖" && !c.archived && breedingSeasonOf(c) === season).map(c => Number(c.horseId)));
+    return horses.filter(h => ids.has(h.id) && h.name).map(h => Object.assign({}, h, { _bv: cur.has(h.id), _bred: bred.has(h.id) }))
+      .sort((a, b) => (b._bv - a._bv) || (b._bred - a._bred) || a.name.localeCompare(b.name, "ja"));
+  }, [farm, horses, cases, season]);
+  // 牧場を選んでいないときは、話した最初の言葉から牧場を探す
+  useEffect(() => {
+    if (farm || !text) return;
+    const head = bvNorm(text.slice(0, 30)); let best = null;
+    farms.forEach(f => { const n = bvNorm(f.name); if (n.length >= 2 && head.indexOf(n) === 0 && (!best || n.length > bvNorm(best.name).length)) best = f; });
+    if (best) setFarmId(best.id);
+  }, [text]);
+  const readRows = () => {
+    if (!farm) { alert("先に牧場を選んでください"); return; }
+    const segs = bvSplit(text, farm.name);
+    setRows(segs.map(s => bvRowFromText(s, cands)));
+    setDone(null);
+  };
+  const upRow = (k, patch) => setRows(p => p.map(r => r.key === k ? Object.assign({}, r, patch) : r));
+  const reparse = (k, memo) => setRows(p => p.map(r => { if (r.key !== k) return r; const pm = parseBreedMemo(memo); const procs = pm.procs.slice(); if ((pm.concep || pm.notConcep) && procs.indexOf("妊鑑") < 0) procs.push("妊鑑"); return Object.assign({}, r, { memo: memo, pm: pm, procs: procs, insem: pm.insem, concep: pm.concep, notConcep: pm.notConcep }); }));
+  const saveAll = () => {
+    const tgt = rows.filter(r => r.on && r.horseId);
+    if (!tgt.length) { alert("保存する馬がありません（馬を選んでチェックを入れてください）"); return; }
+    const dupH = tgt.map(r => r.horseId).filter((v, i, a) => a.indexOf(v) !== i);
+    if (dupH.length && !confirm("同じ馬が2回以上選ばれています（" + dupH.map(id => (horses.find(h => h.id === id) || {}).name).join("・") + "）。このまま保存しますか？")) return;
+    const vet = currentVet || "佐藤"; const res = []; const work = {};
+    tgt.forEach(r => {
+      const h = horses.find(x => x.id === r.horseId);
+      const pt = prevTarget(r);
+      let c = pt ? (work["c" + pt.id] || pt) : (work["h" + r.horseId] || seasonCase(r.horseId));
+      let isNew = false;
+      if (!c) {
+        const pi = prevSeasonInfo({ horseId: r.horseId, season: season }, cases);
+        c = { id: newRecordId(), type: "繁殖", horseId: r.horseId, farmId: (h && h.farmId) || farm.id, diagnosis: "", caseStatus: "継続中", breedingStatus: "継続中", breedingSituation: sitFromPrev(pi), prevSeason: pi || null, season: season, stallion: "", inseminationDate: "", foalingDate: "", examDate: "", scheduledExam: "", breedingNote: "", findings: [], openDate: date, vet: vet };
+        isNew = true;
+      }
+      const nc = bvApplyVisit(c, r, date, vet);
+      work[pt ? "c" + pt.id : "h" + r.horseId] = nc;
+      res.push({ name: (h ? h.name : "?") + (pt ? "（" + breedingSeasonOf(pt) + "年カルテ）" : ""), isNew: isNew, st: nc.breedingStatus, fee: calcBreedingVisitTotal({ procedures: r.procs }, bm) });
+    });
+    Object.keys(work).forEach(k => onSave(work[k]));
+    setDone(res); setRows([]); setText("");
+    showToast("✓ " + farm.name + " " + res.length + "頭の繁殖カルテに保存しました");
+  };
+  const chip = (t, on, onClick, col) => E("button", { key: t, type: "button", onClick: onClick, style: { fontSize: 12, fontWeight: 700, padding: "3px 9px", borderRadius: 12, cursor: "pointer", border: "1px solid " + (on ? col : "#d1d5db"), background: on ? col : "#fff", color: on ? "#fff" : "#6b7280" } }, t);
+  const okN = rows.filter(r => r.on && r.horseId).length;
+  return E("div", { style: { maxWidth: 1100 } },
+    E("div", { style: { display: "flex", alignItems: "center", gap: 10, marginBottom: 12, flexWrap: "wrap" } },
+      E("button", { className: "btn btn-secondary", onClick: onBack }, "← 繁殖一覧"),
+      E("h2", { style: { fontSize: 20, fontWeight: 800, margin: 0 } }, "🎤 牧場ごと音声入力（繁殖）")),
+    E("div", { className: "card", style: { padding: 14, marginBottom: 12 } },
+      E("div", { style: { display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 10 } },
+        E("div", null, E("label", { className: "lbl" }, "診療日"), E("input", { type: "date", value: date, onChange: e => setDate(e.target.value), style: { fontSize: 15, padding: "6px 8px" } })),
+        E("div", { style: { minWidth: 240, flex: "1 1 240px" } }, E("label", { className: "lbl" }, "牧場" + (farm ? "：" + farm.name : "")), E(FarmSearchSelect, { farms: farms, cases: cases, value: Number(farmId) || 0, onChange: id => { setFarmId(id); setRows([]); }, placeholder: "牧場名で検索（話した最初の牧場名でも選ばれます）", showAll: true })),
+        E("div", { style: { fontSize: 13, color: "#374151" } }, "担当：", E("strong", null, currentVet || "佐藤"), farm ? E("span", { style: { marginLeft: 10, color: "#6b7280" } }, "この牧場の馬 " + cands.length + "頭（" + season + "年カルテあり " + cands.filter(h => h._bv).length + "）") : null)),
+      E("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" } },
+        E(VoiceMemoButton, { onText: t => setText(p => (p ? p + " " : "") + t) }),
+        E("span", { style: { fontSize: 12, color: "#6b7280" } }, "話し方：牧場名 → 馬名、所見…。馬と馬の間に「次」。例「高橋ファーム　アグネス　左3.5センチ　浮腫プラス2　直検　次　ハナコ　受胎確認」")),
+      E("textarea", { value: text, onChange: e => setText(e.target.value), rows: 5, placeholder: "ここに音声の文が入ります（貼り付け・手直しもできます）", style: { width: "100%", boxSizing: "border-box", fontSize: 16, lineHeight: 1.6, padding: "8px 10px", borderRadius: 8, border: "1.5px solid #cbd5e1" } }),
+      E("div", { style: { display: "flex", gap: 8, marginTop: 8 } },
+        E("button", { className: "btn btn-primary", style: { fontSize: 15, fontWeight: 800, padding: "8px 18px" }, onClick: readRows }, "📋 馬ごとに分ける"),
+        text ? E("button", { className: "btn btn-secondary", onClick: () => { if (confirm("文を消しますか？")) { setText(""); setRows([]); } } }, "文を消す") : null)),
+    done && E("div", { className: "card", style: { padding: 12, marginBottom: 12, background: "#f0fdf4", border: "1px solid #86efac" } },
+      E("div", { style: { fontWeight: 800, color: "#166534", marginBottom: 6 } }, "✓ 保存しました（" + done.length + "頭）"),
+      E("div", { style: { fontSize: 13, color: "#374151", display: "flex", flexWrap: "wrap", gap: "4px 14px" } }, done.map((d, i) => E("span", { key: i }, d.name + (d.isNew ? "（新規カルテ）" : "") + "：" + d.st + (d.fee ? " ¥" + d.fee.toLocaleString() : ""))))),
+    rows.length > 0 && E("div", { className: "card", style: { padding: 0, overflow: "hidden" } },
+      E("div", { style: { padding: "10px 14px", background: "#f8fafc", borderBottom: "1px solid #e5e7eb", display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" } },
+        E("strong", null, "確認表 " + rows.length + "件"),
+        E("span", { style: { fontSize: 12, color: "#6b7280" } }, "馬名・処置・内容を確かめて、よければ保存。黄色＝馬名を推定したもの、赤＝馬が見つからないもの"),
+        E("button", { className: "btn btn-primary", style: { marginLeft: "auto", fontSize: 15, fontWeight: 800, padding: "8px 18px" }, disabled: !okN, onClick: saveAll }, "✅ " + okN + "頭を保存")),
+      rows.map((r, i) => {
+        const pm = r.pm; const c = r.horseId ? seasonCase(r.horseId) : null;
+        const bg = !r.horseId ? "#fef2f2" : r.guess ? "#fffbeb" : "#fff";
+        const ov = [pm.ovL.length || pm.ovLObs ? "左" + pm.ovL.join("/") + (pm.ovLObs ? "(" + pm.ovLObs + ")" : "") : "", pm.ovR.length || pm.ovRObs ? "右" + pm.ovR.join("/") + (pm.ovRObs ? "(" + pm.ovRObs + ")" : "") : ""].filter(Boolean).join(" ");
+        const UL = { estrus: "ES", fluid: "Flu", edema: "Ed", cyst: "Cy", air: "Air" };
+        const ut = Object.keys(pm.ut).map(k => UL[k] + pm.ut[k]).join(" ");
+        const fee = calcBreedingVisitTotal({ procedures: r.procs }, bm);
+        const extra = r.procs.filter(p => BV_QUICK.indexOf(p) < 0);
+        return E("div", { key: r.key, style: { padding: "10px 14px", borderBottom: "1px solid #eef0f3", background: bg, opacity: r.on ? 1 : 0.55 } },
+          E("div", { style: { display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 6 } },
+            E("input", { type: "checkbox", checked: r.on, onChange: e => upRow(r.key, { on: e.target.checked }), style: { width: 20, height: 20 } }),
+            E("span", { style: { fontSize: 12, color: "#9ca3af", minWidth: 18 } }, i + 1),
+            E("select", { value: r.horseId || 0, onChange: e => upRow(r.key, { horseId: Number(e.target.value), guess: false, on: Number(e.target.value) > 0 }), style: { fontSize: 15, fontWeight: 700, padding: "4px 6px", minWidth: 200, borderRadius: 6, border: "1.5px solid " + (!r.horseId ? "#dc2626" : r.guess ? "#f59e0b" : "#cbd5e1") } },
+              E("option", { value: 0 }, "— 馬を選ぶ —"),
+              cands.map(h => E("option", { key: h.id, value: h.id }, h.name + (h._bv ? "" : h._bred ? "（" + season + "年カルテなし）" : "（繁殖歴なし）")))),
+            r.guess ? E("span", { style: { fontSize: 11, fontWeight: 700, color: "#b45309" } }, "推定") : null,
+            r.horseId ? E("span", { style: { fontSize: 12, color: "#6b7280" } }, c ? "今：" + normBStatus(c.breedingStatus) + (c.inseminationDate ? "（種付 " + c.inseminationDate.slice(5).replace("-", "/") + "）" : "") : season + "年カルテを新規作成") : null,
+            (() => { const pt = prevTarget(r); if (pt) return E("span", { style: { fontSize: 12, fontWeight: 700, color: "#7c3aed" } }, "→ " + breedingSeasonOf(pt) + "年カルテ（前年の妊娠）に記録", E("button", { type: "button", onClick: () => upRow(r.key, { forceCur: true }), style: { marginLeft: 6, fontSize: 11, border: "1px solid #c4b5fd", background: "#fff", color: "#6d28d9", borderRadius: 10, padding: "1px 8px", cursor: "pointer" } }, season + "年に入れる"));
+              if (r.forceCur) return E("button", { type: "button", onClick: () => upRow(r.key, { forceCur: false }), style: { fontSize: 11, border: "1px solid #d1d5db", background: "#fff", color: "#6b7280", borderRadius: 10, padding: "1px 8px", cursor: "pointer" } }, "前年カルテに戻す");
+              return null; })(),
+            E("span", { style: { marginLeft: "auto", fontSize: 13, fontWeight: 700, color: "#1e40af" } }, "¥" + fee.toLocaleString())),
+          E("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 6, paddingLeft: 48 } },
+            chip("♂種付", r.insem, () => upRow(r.key, { insem: !r.insem, concep: false, notConcep: false }), "#db2777"),
+            chip("受胎＋", r.concep, () => upRow(r.key, { concep: !r.concep, insem: false, notConcep: false, procs: !r.concep && r.procs.indexOf("妊鑑") < 0 ? r.procs.concat(["妊鑑"]) : r.procs }), "#16a34a"),
+            chip("不受胎", r.notConcep, () => upRow(r.key, { notConcep: !r.notConcep, insem: false, concep: false, procs: !r.notConcep && r.procs.indexOf("妊鑑") < 0 ? r.procs.concat(["妊鑑"]) : r.procs }), "#dc2626"),
+            E("span", { style: { width: 8 } }),
+            BV_QUICK.filter(p => bm.some(m => m.id === p)).map(p => chip(p, r.procs.indexOf(p) >= 0, () => upRow(r.key, { procs: r.procs.indexOf(p) >= 0 ? r.procs.filter(x => x !== p) : r.procs.concat([p]) }), "#2563eb")),
+            extra.map(p => chip(p, true, () => upRow(r.key, { procs: r.procs.filter(x => x !== p) }), "#2563eb")),
+            r.insem ? E("input", { value: r.stallion || (c && c.stallion) || "", onChange: e => upRow(r.key, { stallion: e.target.value }), placeholder: "種牡馬", style: { fontSize: 13, padding: "3px 8px", width: 140, borderRadius: 6, border: "1px solid #f9a8d4" } }) : null),
+          E("div", { style: { display: "flex", gap: 8, alignItems: "flex-start", paddingLeft: 48 } },
+            E("textarea", { value: r.memo, onChange: e => reparse(r.key, e.target.value), rows: 1, style: { flex: 1, fontSize: 14, padding: "4px 8px", borderRadius: 6, border: "1px solid #d1d5db", resize: "vertical" } }),
+            (ov || ut) ? E("div", { style: { fontSize: 12, color: "#1d4ed8", whiteSpace: "nowrap", paddingTop: 5 } }, [ov, ut].filter(Boolean).join("　")) : null));
+      }),
+      E("div", { style: { padding: "10px 14px", display: "flex", justifyContent: "flex-end" } },
+        E("button", { className: "btn btn-primary", style: { fontSize: 15, fontWeight: 800, padding: "8px 18px" }, disabled: !okN, onClick: saveAll }, "✅ " + okN + "頭を保存"))));
+}
 // ═══════════════ 繁殖カルテ: 経過記録（カルテ風テキスト表示） ═══════════════
 // 2026-12-06 院長指示: 繁殖カルテの所見入力は選んだ1回分だけ開き、ほかは1行で並べる（押すと開く）
 function BreedingFindingRow({ f, onOpen }) {
@@ -16179,6 +16393,8 @@ function App() {
           sortKey: bSortKey, setSortKey: setBSortKey,
           sortDir: bSortDir, setSortDir: setBSortDir
         }));
+      case "breeding_voice":   // 2027-01-01 院長指示: 牧場ごと音声入力（v80）
+        return React.createElement(ErrorBoundary, {key:"bv"}, React.createElement(BreedingVoiceBatchPage, { cases: cases, horses: horses, farms: farms, currentVet: currentVet, onSave: saveCase, onBack: () => setPage("breeding") }));
       case "breeding_input":
         return /*#__PURE__*/React.createElement(ErrorBoundary, {key:"bi"+newBreedingKey}, /*#__PURE__*/React.createElement(BreedingInputPage, {
           onBack: () => setPage("breeding"),
