@@ -7008,7 +7008,9 @@ function BreedingListPage({
       default:
         v = 0;
     }
-    return sortDir === "desc" ? -v : v;
+    if (v !== 0) return sortDir === "desc" ? -v : v;
+    // 2027-01-02 院長指示: 同じ値（同じ牧場など）の中は馬名順にする（ステータス順に並ばないように）
+    return (a.h?.name || "").localeCompare(b.h?.name || "", "ja");
   });
   const dayStyle = days => {
     if (days < 0) return {};
@@ -7253,6 +7255,8 @@ function BreedingListPage({
   }), (() => {
     // 2026-12-31 院長指示: シーズン終了時、継続中・種付中のまま残った馬を不受胎で確定する
     const left = breedingCases.filter(c => { const k = normBStatus(c.breedingStatus); const e = breedingEffective(c); return (k === "継続中" || k === "種付中") && e.status !== "受胎" && e.status !== "不受胎"; });
+    // 2027-01-02 院長指示: 今シーズンは7月まで出さない（シーズン前の空胎の馬を誤って不受胎にしないため）。8月から・過去のシーズンは出す
+    if (Number(bSeason) === new Date().getFullYear() && new Date().getMonth() < 7) return null;
     if (!left.length || !onBulkStatusChange) return null;
     return /*#__PURE__*/React.createElement("button", {
       type: "button", title: "種付をやめた馬など、継続中・種付中のまま残っている馬を「不受胎」で確定します",
@@ -7322,7 +7326,9 @@ function BreedingListPage({
   }, "\u3059\u3079\u3066"), breedingFarms.map(fn => /*#__PURE__*/React.createElement("option", {
     key: fn,
     value: fn
-  }, fn)))),
+  }, fn))),
+    // 2027-01-02 院長指示: 牧場の馬を全頭まとめて馬名順に並べる（ステータスの絞り込み・並びを外す）
+    React.createElement("button", { type: "button", title: "ステータス・状況の絞り込みを外して、全頭を馬名順（あいうえお順）に並べます", onClick: () => { setSortKey("name"); setSortDir("asc"); setFilterBStatus(""); setFilterStatus(""); setFilterUnres(false); }, style: { marginLeft: 4, padding: "4px 10px", borderRadius: 6, border: "1.5px solid #0f766e", background: (sortKey === "name" && !filterBStatus && !filterStatus) ? "#0f766e" : "#fff", color: (sortKey === "name" && !filterBStatus && !filterStatus) ? "#fff" : "#0f766e", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" } }, "🔤 全頭を馬名順")),
   /*#__PURE__*/React.createElement("div", {style:{display:"flex",alignItems:"center",gap:4}},
     /*#__PURE__*/React.createElement("span", {style:{fontSize:12,color:"#6b7280",fontWeight:600}}, "獣医師:"),
     /*#__PURE__*/React.createElement("div", {style:{display:"flex",gap:3}},
