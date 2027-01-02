@@ -12670,7 +12670,9 @@ function DashboardPage({
     };
     // 2026-11-07 院長指示: 並びは「入力・更新した日時（updatedAt）」だけで決める（診療日とは混ぜない）。
     // updatedAt の無いカルテ（FM取込のみ・アプリで一度も保存していない）は載せない
-    return cases.filter(c => !c.archived && c.updatedAt).map(c => ({ c, u: c.updatedAt })).sort((a, b) => b.u.localeCompare(a.u)).slice(0, 15).map(x => x.c);
+    // 2027-01-02 院長指示: 年度繰越で作っただけの空の繁殖カルテ（診療していない）は載せない
+    const hasCare = c => c.type !== "繁殖" || (c.findings || []).some(f => f.date && !f.draft && ((f.procedures || []).length || f.insem || f.concep || f.notConcep || (f.memo && f.memo !== "鑑定予定")));
+    return cases.filter(c => !c.archived && c.updatedAt && hasCare(c)).map(c => ({ c, u: c.updatedAt })).sort((a, b) => b.u.localeCompare(a.u)).slice(0, 15).map(x => x.c);
   })().map(c => {
     const h = horses.find(x => x.id === c.horseId);
     const f = (c.farmId && farms.find(x => x.id === Number(c.farmId))) || (h ? farms.find(x => x.id === h.farmId) : null);
